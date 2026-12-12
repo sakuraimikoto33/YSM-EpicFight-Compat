@@ -16,6 +16,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -23,29 +24,67 @@ import static org.junit.jupiter.api.Assertions.*;
 class ModelLayerHookContractTest {
     private static final String RENDERER =
             "yesman/epicfight/client/renderer/patched/entity/PatchedLivingEntityRenderer";
-    private static final String MESH = "yesman/epicfight/api/client/model/SkinnedMesh";
     private static final String MIXIN =
             "net/okitsu/ysmepicfightcompat/mixin/PatchedLivingEntityRendererMixin";
+    private static final String INJECT = "Lorg/spongepowered/asm/mixin/injection/Inject;";
+    private static final String REDIRECT = "Lorg/spongepowered/asm/mixin/injection/Redirect;";
+    private static final String CALLBACK_INFO =
+            "Lorg/spongepowered/asm/mixin/injection/callback/CallbackInfo;";
     private static final String RENDER =
             "render(Lnet/minecraft/world/entity/LivingEntity;" +
                     "Lyesman/epicfight/world/capabilities/entitypatch/LivingEntityPatch;" +
                     "Lnet/minecraft/client/renderer/entity/LivingEntityRenderer;" +
                     "Lnet/minecraft/client/renderer/MultiBufferSource;" +
                     "Lcom/mojang/blaze3d/vertex/PoseStack;IF)V";
+    private static final String GET_OVERLAY_COORD =
+            "Lyesman/epicfight/client/renderer/patched/entity/PatchedLivingEntityRenderer;" +
+                    "getOverlayCoord(Lnet/minecraft/world/entity/LivingEntity;" +
+                    "Lyesman/epicfight/world/capabilities/entitypatch/LivingEntityPatch;F)I";
+    private static final String MESH_DRAW =
+            "Lyesman/epicfight/api/client/model/SkinnedMesh;draw(" +
+                    "Lcom/mojang/blaze3d/vertex/PoseStack;" +
+                    "Lnet/minecraft/client/renderer/MultiBufferSource;" +
+                    "Lnet/minecraft/client/renderer/RenderType;IFFFFI" +
+                    "Lyesman/epicfight/api/model/Armature;" +
+                    "[Lyesman/epicfight/api/utils/math/OpenMatrix4f;)V";
+    private static final String LIST_DECORATION_OVERLAYS =
+            "Lyesman/epicfight/world/capabilities/entitypatch/EntityDecorations;" +
+                    "listDecorationOverlays()Ljava/util/stream/Stream;";
+    private static final String RENDER_LAYER =
+            "Lyesman/epicfight/client/renderer/patched/entity/PatchedLivingEntityRenderer;" +
+                    "renderLayer(Lnet/minecraft/client/renderer/entity/LivingEntityRenderer;" +
+                    "Lyesman/epicfight/world/capabilities/entitypatch/LivingEntityPatch;" +
+                    "Lnet/minecraft/world/entity/LivingEntity;" +
+                    "[Lyesman/epicfight/api/utils/math/OpenMatrix4f;" +
+                    "Lnet/minecraft/client/renderer/MultiBufferSource;" +
+                    "Lcom/mojang/blaze3d/vertex/PoseStack;IF)V";
 
     @Test
-    void redirectsExactlyOneBodyDrawAndOneFinalLayerDispatch() throws IOException {
-        List<Hook> hooks = hooks();
-        assertEquals(2, hooks.size());
-        assertEquals(Set.of("ysmCompat$drawBodyWithModelLayerOrder", "ysmCompat$renderRemainingLayers"),
-                hooks.stream().map(hook -> hook.handler).collect(java.util.stream.Collectors.toSet()));
-        for (Hook hook : hooks) {
-            assertEquals(List.of(RENDER), hook.methods);
-            assertEquals("INVOKE", hook.at);
+    void bracketsPrimaryBodyDrawWithoutRedirectingSkinnedMeshDraw() throws IOException {
+        List<Hook> allHooks = allHooks();
+        assertTrue(allHooks.stream().noneMatch(hook ->
+                        hook.target != null && hook.target.startsWith(
+                                "Lyesman/epicfight/api/client/model/SkinnedMesh;")),
+                "SkinnedMesh#draw must not be redirected so third-party equipment renderers can attach");
+
+        List<Hook> renderInvokeHooks = allHooks.stream()
+                .filter(hook -> hook.methods.equals(List.of(RENDER)) && "INVOKE".equals(hook.at))
+                .toList();
+        assertEquals(3, renderInvokeHooks.size());
+        assertEquals(Set.of("ysmCompat$armPrimaryBodyDraw",
+                        "ysmCompat$disarmPrimaryBodyDraw",
+                        "ysmCompat$renderRemainingLayers"),
+                renderInvokeHooks.stream().map(hook -> hook.handler).collect(Collectors.toSet()));
+
+        for (Hook hook : renderInvokeHooks) {
             assertFalse(hook.remap);
             assertFalse(hook.targetRemap);
+            assertFalse(hook.cancellable);
             assertEquals(1, hook.require);
             assertEquals(1, hook.expect);
+            if (hook.annotation.equals(INJECT)) {
+                assertEquals(1, hook.allow);
+            }
             int[] matchingMethods = {0};
             int[] matchingInvocations = {0};
             read(RENDERER, new ClassVisitor(Opcodes.ASM9) {
@@ -72,13 +111,38 @@ class ModelLayerHookContractTest {
             assertEquals(1, matchingMethods[0]);
             assertEquals(1, matchingInvocations[0], hook.target);
         }
+
+        List<String> sequence = new ArrayList<>();
+        Set<String> trackedTargets = Set.of(
+                GET_OVERLAY_COORD, MESH_DRAW, LIST_DECORATION_OVERLAYS, RENDER_LAYER);
+        read(RENDERER, new ClassVisitor(Opcodes.ASM9) {
+            @Override
+            public MethodVisitor visitMethod(int access, String name, String descriptor,
+                                             String signature, String[] exceptions) {
+                if (!(name + descriptor).equals(RENDER)) {
+                    return null;
+                }
+                return new MethodVisitor(Opcodes.ASM9) {
+                    @Override
+                    public void visitMethodInsn(int opcode, String owner, String method,
+                                                String desc, boolean isInterface) {
+                        String call = "L" + owner + ";" + method + desc;
+                        if (trackedTargets.contains(call)) {
+                            sequence.add(call);
+                        }
+                    }
+                };
+            }
+        });
+        assertEquals(List.of(GET_OVERLAY_COORD, MESH_DRAW,
+                LIST_DECORATION_OVERLAYS, RENDER_LAYER), sequence);
     }
 
     @Test
-    void decorationDrawsStayOutsideTheRedirectedMethod() throws IOException {
-        Hook body = hooks().stream().filter(hook -> hook.target.startsWith("L" + MESH + ";draw("))
-                .findFirst().orElseThrow();
+    void decorationDrawsNeverInvokeOverlayCoordOrReenterPrimaryBodyHooks() throws IOException {
+        List<Hook> allHooks = allHooks();
         int[] decorationDraws = {0};
+        int[] armOrDisarmCalls = {0};
         read(RENDERER, new ClassVisitor(Opcodes.ASM9) {
             @Override
             public MethodVisitor visitMethod(int access, String name, String descriptor,
@@ -86,19 +150,27 @@ class ModelLayerHookContractTest {
                 if (!name.startsWith("lambda$render$")) {
                     return null;
                 }
-                assertFalse(body.methods.contains(name + descriptor));
+                for (Hook hook : allHooks) {
+                    assertFalse(hook.methods.contains(name + descriptor));
+                }
                 return new MethodVisitor(Opcodes.ASM9) {
                     @Override
                     public void visitMethodInsn(int opcode, String owner, String method,
                                                 String desc, boolean isInterface) {
-                        if (body.target.equals("L" + owner + ";" + method + desc)) {
+                        String call = "L" + owner + ";" + method + desc;
+                        if (MESH_DRAW.equals(call)) {
                             decorationDraws[0]++;
+                        }
+                        if (GET_OVERLAY_COORD.equals(call)
+                                || LIST_DECORATION_OVERLAYS.equals(call)) {
+                            armOrDisarmCalls[0]++;
                         }
                     }
                 };
             }
         });
         assertEquals(1, decorationDraws[0]);
+        assertEquals(0, armOrDisarmCalls[0]);
     }
 
     @Test
@@ -187,32 +259,30 @@ class ModelLayerHookContractTest {
 
     private static void assertHandlerArguments(Hook hook, String owner, String invocationDescriptor) {
         List<Type> expected = new ArrayList<>();
-        expected.add(Type.getObjectType(owner));
-        expected.addAll(Arrays.asList(Type.getArgumentTypes(invocationDescriptor)));
-        if (hook.handler.equals("ysmCompat$drawBodyWithModelLayerOrder")) {
+        if (hook.annotation.equals(INJECT)) {
             expected.addAll(Arrays.asList(Type.getArgumentTypes(RENDER.substring("render".length()))));
+            expected.add(Type.getType(CALLBACK_INFO));
+        } else {
+            expected.add(Type.getObjectType(owner));
+            expected.addAll(Arrays.asList(Type.getArgumentTypes(invocationDescriptor)));
         }
         assertEquals(expected, Arrays.asList(Type.getArgumentTypes(hook.descriptor)));
         assertEquals(Type.VOID_TYPE, Type.getReturnType(hook.descriptor));
     }
 
-    private static List<Hook> hooks() throws IOException {
+    private static List<Hook> allHooks() throws IOException {
         List<Hook> result = new ArrayList<>();
         read(MIXIN, new ClassVisitor(Opcodes.ASM9) {
             @Override
             public MethodVisitor visitMethod(int access, String name, String descriptor,
                                              String signature, String[] exceptions) {
-                if (!name.equals("ysmCompat$drawBodyWithModelLayerOrder")
-                        && !name.equals("ysmCompat$renderRemainingLayers")) {
-                    return null;
-                }
                 return new MethodVisitor(Opcodes.ASM9) {
                     @Override
                     public AnnotationVisitor visitAnnotation(String annotation, boolean visible) {
-                        if (!annotation.equals("Lorg/spongepowered/asm/mixin/injection/Redirect;")) {
+                        if (!annotation.equals(INJECT) && !annotation.equals(REDIRECT)) {
                             return null;
                         }
-                        Hook hook = new Hook(name, descriptor);
+                        Hook hook = new Hook(annotation, name, descriptor);
                         result.add(hook);
                         return new AnnotationVisitor(Opcodes.ASM9) {
                             @Override
@@ -220,9 +290,16 @@ class ModelLayerHookContractTest {
                                 switch (key) {
                                     case "require" -> hook.require = (Integer) value;
                                     case "expect" -> hook.expect = (Integer) value;
+                                    case "allow" -> hook.allow = (Integer) value;
                                     case "remap" -> hook.remap = (Boolean) value;
+                                    case "cancellable" -> hook.cancellable = (Boolean) value;
                                     default -> { }
                                 }
+                            }
+
+                            @Override
+                            public AnnotationVisitor visitAnnotation(String key, String desc) {
+                                return "at".equals(key) ? visitAt(hook) : null;
                             }
 
                             @Override
@@ -230,24 +307,14 @@ class ModelLayerHookContractTest {
                                 return new AnnotationVisitor(Opcodes.ASM9) {
                                     @Override
                                     public void visit(String ignored, Object value) {
-                                        if (key.equals("method")) {
+                                        if ("method".equals(key)) {
                                             hook.methods.add((String) value);
                                         }
                                     }
-                                };
-                            }
 
-                            @Override
-                            public AnnotationVisitor visitAnnotation(String key, String desc) {
-                                return new AnnotationVisitor(Opcodes.ASM9) {
                                     @Override
-                                    public void visit(String attribute, Object value) {
-                                        switch (attribute) {
-                                            case "value" -> hook.at = (String) value;
-                                            case "target" -> hook.target = (String) value;
-                                            case "remap" -> hook.targetRemap = (Boolean) value;
-                                            default -> { }
-                                        }
+                                    public AnnotationVisitor visitAnnotation(String ignored, String desc) {
+                                        return "at".equals(key) ? visitAt(hook) : null;
                                     }
                                 };
                             }
@@ -259,6 +326,20 @@ class ModelLayerHookContractTest {
         return result;
     }
 
+    private static AnnotationVisitor visitAt(Hook hook) {
+        return new AnnotationVisitor(Opcodes.ASM9) {
+            @Override
+            public void visit(String attribute, Object value) {
+                switch (attribute) {
+                    case "value" -> hook.at = (String) value;
+                    case "target" -> hook.target = (String) value;
+                    case "remap" -> hook.targetRemap = (Boolean) value;
+                    default -> { }
+                }
+            }
+        };
+    }
+
     private static void read(String type, ClassVisitor visitor) throws IOException {
         try (InputStream stream = ModelLayerHookContractTest.class.getClassLoader()
                 .getResourceAsStream(type + ".class")) {
@@ -268,6 +349,7 @@ class ModelLayerHookContractTest {
     }
 
     private static final class Hook {
+        private final String annotation;
         private final String handler;
         private final String descriptor;
         private final List<String> methods = new ArrayList<>();
@@ -275,10 +357,13 @@ class ModelLayerHookContractTest {
         private String target;
         private boolean remap = true;
         private boolean targetRemap = true;
+        private boolean cancellable;
         private int require;
         private int expect;
+        private int allow;
 
-        private Hook(String handler, String descriptor) {
+        private Hook(String annotation, String handler, String descriptor) {
+            this.annotation = annotation;
             this.handler = handler;
             this.descriptor = descriptor;
         }

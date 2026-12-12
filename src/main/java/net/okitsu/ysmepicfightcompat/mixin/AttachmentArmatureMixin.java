@@ -1,6 +1,7 @@
 package net.okitsu.ysmepicfightcompat.mixin;
 
 import net.okitsu.ysmepicfightcompat.render.AttachmentArmatureScope;
+import net.okitsu.ysmepicfightcompat.render.RenderFrameContext;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -34,8 +35,13 @@ public abstract class AttachmentArmatureMixin {
             at = @At("RETURN"), cancellable = true, remap = false)
     private void ysmCompat$readDisplayedSnapshot(
             Pose pose, boolean applyToOrigin, CallbackInfoReturnable<OpenMatrix4f[]> info) {
-        info.setReturnValue(AttachmentArmatureScope.resolvePoseMatrices(
-                (Armature) (Object) this, info.getReturnValue(), applyToOrigin));
+        OpenMatrix4f[] original = info.getReturnValue();
+        OpenMatrix4f[] resolved = AttachmentArmatureScope.resolvePoseMatrices(
+                (Armature) (Object) this, original, applyToOrigin);
+        if (!applyToOrigin && resolved == original) {
+            RenderFrameContext.recordFirstPersonBodyPoses(original);
+        }
+        info.setReturnValue(resolved);
     }
 
     @Inject(method = {
