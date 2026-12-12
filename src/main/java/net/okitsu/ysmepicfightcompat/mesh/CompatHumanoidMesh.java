@@ -15,6 +15,7 @@ import net.okitsu.ysmepicfightcompat.CompatMod;
 import net.okitsu.ysmepicfightcompat.animation.DefaultPoseProgram;
 import net.okitsu.ysmepicfightcompat.animation.ParallelAnimationProgram;
 import net.okitsu.ysmepicfightcompat.integration.tlm.TouhouMaidRenderBridge;
+import net.okitsu.ysmepicfightcompat.render.ModelLayerOrder;
 import net.okitsu.ysmepicfightcompat.render.RenderFrameContext;
 import net.okitsu.ysmepicfightcompat.render.ModelRenderTypes;
 import org.joml.Vector3f;
@@ -220,216 +221,227 @@ public final class CompatHumanoidMesh extends HumanoidMesh {
         if (frame != null && !frame.isBoundTo(this)) {
             frame = null;
         }
-        float partialTick = frame == null ? 0.0F
-                : Minecraft.getInstance().getTimer().getGameTimeDeltaPartialTick(false);
-        ParallelAnimationProgram.Frame animationFrame = frame == null
-                || parallelAnimations.isEmpty() ? null
-                : parallelAnimations.sample(frame.entity(),
-                partialTick, frame.firstPerson(), frame.epicModelYaw(),
-                frame.epicFightActionActive(), frame.ysmMovement(),
-                frame.renderingInInventory());
-        visibility.apply(frame == null ? Map.of() : frame.visibleParts(),
-                frame == null || frame.showUnlistedParts(), frame != null && frame.firstPerson(),
-                animationFrame == null ? null : animationFrame.hiddenBones());
-        float meshScale = TouhouMaidRenderBridge.meshDrawScale(this);
-        if (auxiliaryPoses != null) {
-            OpenMatrix4f[] inputPoses = poses;
-            OpenMatrix4f fullBodyPoseTransform = frame != null
-                    && usesFirstPersonPoseTransform(frame.firstPerson(),
-                    animationFrame, hasAuthoredBranches)
-                    ? frame.fullBodyPoseTransform() : null;
-            if (fullBodyPoseTransform != null && animationFrame != null
-                    && parallelAnimations.needsBoneQueryPublication(
-                    frame.entity(), frame.renderingInInventory())) {
-                // A view-space skin is only for this draw. Bone queries are shared
-                // with third-person evaluation and must retain canonical model space,
-                // including a final ending blend whose Epic target is not rebased.
-                // Capture before this composer's scratch is reused for the draw; no
-                // animation/script is reevaluated, and models without queries skip it.
-                OpenMatrix4f[] canonical = composeAnimationPose(
-                        armature, poses, animationFrame, null);
-                if (canonical != null) {
-                    parallelAnimations.publishBoneQueries(frame.entity(), canonical,
-                            animationFrame.hiddenBones(), frame.renderingInInventory());
-                }
-            }
-            OpenMatrix4f[] complete = composeAnimationPose(
-                    armature, poses, animationFrame, fullBodyPoseTransform);
-            if (complete != null) {
-                Set<InteractionHand> currentItemSwitchHands = animationFrame == null
-                        ? Set.of() : animationFrame.itemSwitchHands();
-                boolean rawRightItemSwitch = ownsItemSwitchTool(
-                        frame == null ? null : frame.entity(), currentItemSwitchHands,
-                        HumanoidRig.RIGHT_TOOL);
-                boolean rawLeftItemSwitch = ownsItemSwitchTool(
-                        frame == null ? null : frame.entity(), currentItemSwitchHands,
-                        HumanoidRig.LEFT_TOOL);
-                boolean rawSuppressRightItem = rawRightItemSwitch && collapsed(
-                        auxiliaryPoses.authoredHeldItemPose(
-                                complete, HumanoidRig.RIGHT_TOOL));
-                boolean rawSuppressLeftItem = rawLeftItemSwitch && collapsed(
-                        auxiliaryPoses.authoredHeldItemPose(
-                                complete, HumanoidRig.LEFT_TOOL));
-                Set<InteractionHand> displayedItemSwitchHands = currentItemSwitchHands;
-                if (frame != null && movementPoseTransition != null) {
-                    displayedItemSwitchHands = movementPoseTransition.apply(
-                            frame.entity(), frame.firstPerson(),
-                            frame.renderingInInventory(),
-                            frame.entity().tickCount + partialTick,
-                            animationFrame == null ? null
-                                    : animationFrame.movementPoseKey(),
-                            currentItemSwitchHands,
-                            frame.epicFightActionActive()
-                                    && !isModAnimationPose(animationFrame), auxiliaryPoses, complete);
-                }
-                if (frame != null) {
-                    parallelAnimations.publishBoneQueries(frame.entity(), complete,
-                            animationFrame == null ? Set.of() : animationFrame.hiddenBones(),
-                            frame.renderingInInventory());
-                    boolean rightItemSwitch = ownsItemSwitchTool(
-                            frame.entity(), displayedItemSwitchHands,
-                            HumanoidRig.RIGHT_TOOL);
-                    boolean leftItemSwitch = ownsItemSwitchTool(
-                            frame.entity(), displayedItemSwitchHands,
-                            HumanoidRig.LEFT_TOOL);
-                    Vector3f rightFist = auxiliaryPoses.displayedFist(
-                            complete, HumanoidRig.RIGHT_TOOL);
-                    Vector3f leftFist = auxiliaryPoses.displayedFist(
-                            complete, HumanoidRig.LEFT_TOOL);
-                    OpenMatrix4f rightAuthoredItemPose = rightItemSwitch
-                            ? auxiliaryPoses.authoredHeldItemPose(
-                            complete, HumanoidRig.RIGHT_TOOL) : null;
-                    OpenMatrix4f leftAuthoredItemPose = leftItemSwitch
-                            ? auxiliaryPoses.authoredHeldItemPose(
-                            complete, HumanoidRig.LEFT_TOOL) : null;
-                    OpenMatrix4f elytraLocatorPose =
-                            auxiliaryPoses.elytraLocatorPose(complete);
-                    boolean projectBodyAttachments = projectsDisplayedAttachments(
-                            frame.epicFightActionActive(),
-                            animationFrame != null
-                                    && animationFrame.replaceEpicFightPose());
-                    OpenMatrix4f[] attachmentPoses = projectBodyAttachments
-                            ? auxiliaryPoses.displayedAttachmentPoses(
-                            armature, complete, inputPoses, meshScale,
-                            rightItemSwitch, leftItemSwitch) : null;
-                    boolean suppressRightItem = rightItemSwitch
-                            && (rawRightItemSwitch ? rawSuppressRightItem
-                            : collapsed(rightAuthoredItemPose));
-                    boolean suppressLeftItem = leftItemSwitch
-                            && (rawLeftItemSwitch ? rawSuppressLeftItem
-                            : collapsed(leftAuthoredItemPose));
-                    boolean mainHandItemSwitchUsesOffArmTool =
-                            ordinaryMainhandBowSwitch(
-                                    frame.entity(), displayedItemSwitchHands);
-                    RenderFrameContext.publishHeldItemPoints(
-                            frame.entity(), this, inputPoses, rightFist, leftFist,
-                            rightAuthoredItemPose, leftAuthoredItemPose,
-                            elytraLocatorPose,
-                            attachmentPoses,
-                            suppressRightItem, suppressLeftItem,
-                            mainHandItemSwitchUsesOffArmTool,
-                            animationFrame != null
-                                    && animationFrame.suppressHeldItemPose(),
-                            animationFrame == null ? Set.of()
-                                    : animationFrame.ladderItemsInHand());
-                    if (!projectBodyAttachments) {
-                        RenderFrameContext.publishHeldItemPoses(
-                                frame.entity(), this, inputPoses,
-                                auxiliaryPoses.heldItemAttachmentPoses(
-                                        armature, inputPoses, rightFist, leftFist,
-                                        rightAuthoredItemPose, leftAuthoredItemPose, meshScale));
-                    }
-                    if (!frame.firstPerson()) {
-                        Set<String> hidden = animationFrame == null
-                                ? Set.of() : animationFrame.hiddenBones();
-                        HandLocatorSelection rightLocator = auxiliaryPoses.selectFormHandLocator(
-                                complete, hidden, HumanoidRig.RIGHT_TOOL);
-                        HandLocatorSelection leftLocator = auxiliaryPoses.selectFormHandLocator(
-                                complete, hidden, HumanoidRig.LEFT_TOOL);
-                        // Resolve only after the body's final transition. Neither the
-                        // previous bone-query snapshot nor a raw switch pose is authoritative.
-                        RenderFrameContext.publishFormHeldItemPoints(
-                                frame.entity(), this, frame.entity().getMainArm(),
-                                auxiliaryPoses.formHeldItemPose(complete, rightLocator),
-                                auxiliaryPoses.formHeldItemPose(complete, leftLocator),
-                                rightLocator.status() == HandLocatorSelection.Status.HIDDEN,
-                                leftLocator.status() == HandLocatorSelection.Status.HIDDEN,
-                                meshScale);
-                    }
-                }
-                poses = complete;
-                armature = null;
-            } else {
-                if (frame != null) {
-                    RenderFrameContext.publishHeldItemPoints(
-                            frame.entity(), this, inputPoses, null, null, null, null,
-                            null,
-                            null,
-                            false, false, false, false, Set.of());
-                }
-                if (AUXILIARY_FALLBACK_LOGGED.compareAndSet(false, true)) {
-                    CompatMod.LOG.warn("YSM-EF Compat: auxiliary pose matrices are unavailable");
-                }
-            }
-        } else if (armature != null && poses != null && poses.length > armature.getJointNumber()) {
-            poses = Arrays.copyOf(poses, armature.getJointNumber());
-        }
-        ResourceLocation selectedTexture = texture != null ? texture
-                : getRenderProperties() == null ? null : getRenderProperties().customTexturePath();
-        RenderType actualType = selectedTexture == null ? requestedType
-                : EpicFightRenderTypes.replaceTexture(selectedTexture, requestedType);
-        actualType = ModelRenderTypes.withBackfaceCulling(actualType,
-                allCutout && RenderFrameContext.isPrimaryBodyDraw(this));
-        // This must follow attachment publication, but precede both body emission
-        // and the mesh-only maid scale. Layers already use the scaled pose snapshot.
-        if (RenderFrameContext.hasPendingEarlyLayers(this)) {
-            // An equipment layer may render another entity using this shared mesh.
-            // Preserve this draw's reusable pose array and part visibility while it
-            // runs; do not sample animations a second time to recover the outer pose.
-            MeshDrawSnapshot snapshot = new MeshDrawSnapshot(poses, allParts);
-            poses = snapshot.poses();
-            try {
-                RenderFrameContext.renderLayersBeforeBody(this);
-            } finally {
-                snapshot.restoreParts();
-            }
-        }
-        // Epic Fight 21.17 shares a fixed pose+part palette across Vanilla and
-        // Iris. Nonpersistent uploads have only eight visibility words, and
-        // Iris binds only those eight words even with persistent mapping.
-        boolean persistentMapping = ClientConfig.activatePersistentBuffer
-                && ComputeShaderProvider.supportPersistentMapping();
-        boolean irisCompute = ComputeShaderProvider.irisLoaded();
-        boolean computeCapacity = poses != null && withinComputeCapacity(
-                poses.length, basePartCount, glowPartCount, persistentMapping, irisCompute);
-        if (ClientConfig.activateComputeShader && !computeCapacity
-                && COMPUTE_CAPACITY_LOGGED.compareAndSet(false, true)) {
-            CompatMod.LOG.warn(
-                    "YSM-EF Compat: compute capacity exceeded for {} "
-                            + "(poses={}, base parts={}, glow parts={}, pose capacity={}, "
-                            + "persistent mapping={}, Iris compute={}); using CPU skinning",
-                    modelId, poses == null ? -1 : poses.length,
-                    basePartCount, glowPartCount, EpicFightSharedConstants.MAX_JOINTS,
-                    persistentMapping, irisCompute);
-        }
-        boolean restoreScale = meshScale != 1.0F;
-        if (restoreScale) {
-            matrices.pushPose();
-            matrices.scale(meshScale, meshScale, meshScale);
-        }
+        ModelLayerOrder bodyOrder = frame == null
+                ? null : RenderFrameContext.claimPrimaryBodyDraw(this);
         try {
-            if (hasBaseGeometry) {
-                drawSkinned(this, matrices, buffers, actualType, drawingFunction, light,
-                        red, green, blue, alpha, overlay, armature, poses, computeCapacity);
+            if (frame != null) {
+                poses = RenderFrameContext.resolveBodyInputPoses(this, poses);
             }
-            if (glowMesh != null) {
-                drawSkinned(glowMesh, matrices, buffers, actualType, drawingFunction,
-                        LightTexture.FULL_BRIGHT, red, green, blue, alpha, overlay,
-                        armature, poses, computeCapacity);
+            float partialTick = frame == null ? 0.0F
+                    : Minecraft.getInstance().getTimer().getGameTimeDeltaPartialTick(false);
+            ParallelAnimationProgram.Frame animationFrame = frame == null
+                    || parallelAnimations.isEmpty() ? null
+                    : parallelAnimations.sample(frame.entity(),
+                    partialTick, frame.firstPerson(), frame.epicModelYaw(),
+                    frame.epicFightActionActive(), frame.ysmMovement(),
+                    frame.renderingInInventory());
+            visibility.apply(frame == null ? Map.of() : frame.visibleParts(),
+                    frame == null || frame.showUnlistedParts(), frame != null && frame.firstPerson(),
+                    animationFrame == null ? null : animationFrame.hiddenBones());
+            float meshScale = TouhouMaidRenderBridge.meshDrawScale(this);
+            if (auxiliaryPoses != null) {
+                OpenMatrix4f[] inputPoses = poses;
+                OpenMatrix4f fullBodyPoseTransform = frame != null
+                        && usesFirstPersonPoseTransform(frame.firstPerson(),
+                        animationFrame, hasAuthoredBranches)
+                        ? frame.fullBodyPoseTransform() : null;
+                if (fullBodyPoseTransform != null && animationFrame != null
+                        && parallelAnimations.needsBoneQueryPublication(
+                        frame.entity(), frame.renderingInInventory())) {
+                    // A view-space skin is only for this draw. Bone queries are shared
+                    // with third-person evaluation and must retain canonical model space,
+                    // including a final ending blend whose Epic target is not rebased.
+                    // Capture before this composer's scratch is reused for the draw; no
+                    // animation/script is reevaluated, and models without queries skip it.
+                    OpenMatrix4f[] canonical = composeAnimationPose(
+                            armature, poses, animationFrame, null);
+                    if (canonical != null) {
+                        parallelAnimations.publishBoneQueries(frame.entity(), canonical,
+                                animationFrame.hiddenBones(), frame.renderingInInventory());
+                    }
+                }
+                OpenMatrix4f[] complete = composeAnimationPose(
+                        armature, poses, animationFrame, fullBodyPoseTransform);
+                if (complete != null) {
+                    Set<InteractionHand> currentItemSwitchHands = animationFrame == null
+                            ? Set.of() : animationFrame.itemSwitchHands();
+                    boolean rawRightItemSwitch = ownsItemSwitchTool(
+                            frame == null ? null : frame.entity(), currentItemSwitchHands,
+                            HumanoidRig.RIGHT_TOOL);
+                    boolean rawLeftItemSwitch = ownsItemSwitchTool(
+                            frame == null ? null : frame.entity(), currentItemSwitchHands,
+                            HumanoidRig.LEFT_TOOL);
+                    boolean rawSuppressRightItem = rawRightItemSwitch && collapsed(
+                            auxiliaryPoses.authoredHeldItemPose(
+                                    complete, HumanoidRig.RIGHT_TOOL));
+                    boolean rawSuppressLeftItem = rawLeftItemSwitch && collapsed(
+                            auxiliaryPoses.authoredHeldItemPose(
+                                    complete, HumanoidRig.LEFT_TOOL));
+                    Set<InteractionHand> displayedItemSwitchHands = currentItemSwitchHands;
+                    if (frame != null && movementPoseTransition != null) {
+                        displayedItemSwitchHands = movementPoseTransition.apply(
+                                frame.entity(), frame.firstPerson(),
+                                frame.renderingInInventory(),
+                                frame.entity().tickCount + partialTick,
+                                animationFrame == null ? null
+                                        : animationFrame.movementPoseKey(),
+                                currentItemSwitchHands,
+                                frame.epicFightActionActive()
+                                        && !isModAnimationPose(animationFrame), auxiliaryPoses, complete);
+                    }
+                    if (frame != null) {
+                        parallelAnimations.publishBoneQueries(frame.entity(), complete,
+                                animationFrame == null ? Set.of() : animationFrame.hiddenBones(),
+                                frame.renderingInInventory());
+                        boolean rightItemSwitch = ownsItemSwitchTool(
+                                frame.entity(), displayedItemSwitchHands,
+                                HumanoidRig.RIGHT_TOOL);
+                        boolean leftItemSwitch = ownsItemSwitchTool(
+                                frame.entity(), displayedItemSwitchHands,
+                                HumanoidRig.LEFT_TOOL);
+                        Vector3f rightFist = auxiliaryPoses.displayedFist(
+                                complete, HumanoidRig.RIGHT_TOOL);
+                        Vector3f leftFist = auxiliaryPoses.displayedFist(
+                                complete, HumanoidRig.LEFT_TOOL);
+                        OpenMatrix4f rightAuthoredItemPose = rightItemSwitch
+                                ? auxiliaryPoses.authoredHeldItemPose(
+                                complete, HumanoidRig.RIGHT_TOOL) : null;
+                        OpenMatrix4f leftAuthoredItemPose = leftItemSwitch
+                                ? auxiliaryPoses.authoredHeldItemPose(
+                                complete, HumanoidRig.LEFT_TOOL) : null;
+                        OpenMatrix4f elytraLocatorPose =
+                                auxiliaryPoses.elytraLocatorPose(complete);
+                        boolean projectBodyAttachments = projectsDisplayedAttachments(
+                                frame.epicFightActionActive(),
+                                animationFrame != null
+                                        && animationFrame.replaceEpicFightPose());
+                        OpenMatrix4f[] attachmentPoses = projectBodyAttachments
+                                ? auxiliaryPoses.displayedAttachmentPoses(
+                                armature, complete, inputPoses, meshScale,
+                                rightItemSwitch, leftItemSwitch) : null;
+                        boolean suppressRightItem = rightItemSwitch
+                                && (rawRightItemSwitch ? rawSuppressRightItem
+                                : collapsed(rightAuthoredItemPose));
+                        boolean suppressLeftItem = leftItemSwitch
+                                && (rawLeftItemSwitch ? rawSuppressLeftItem
+                                : collapsed(leftAuthoredItemPose));
+                        boolean mainHandItemSwitchUsesOffArmTool =
+                                ordinaryMainhandBowSwitch(
+                                        frame.entity(), displayedItemSwitchHands);
+                        RenderFrameContext.publishHeldItemPoints(
+                                frame.entity(), this, inputPoses, rightFist, leftFist,
+                                rightAuthoredItemPose, leftAuthoredItemPose,
+                                elytraLocatorPose,
+                                attachmentPoses,
+                                suppressRightItem, suppressLeftItem,
+                                mainHandItemSwitchUsesOffArmTool,
+                                animationFrame != null
+                                        && animationFrame.suppressHeldItemPose(),
+                                animationFrame == null ? Set.of()
+                                        : animationFrame.ladderItemsInHand());
+                        if (!projectBodyAttachments) {
+                            RenderFrameContext.publishHeldItemPoses(
+                                    frame.entity(), this, inputPoses,
+                                    auxiliaryPoses.heldItemAttachmentPoses(
+                                            armature, inputPoses, rightFist, leftFist,
+                                            rightAuthoredItemPose, leftAuthoredItemPose, meshScale));
+                        }
+                        if (!frame.firstPerson()) {
+                            Set<String> hidden = animationFrame == null
+                                    ? Set.of() : animationFrame.hiddenBones();
+                            HandLocatorSelection rightLocator = auxiliaryPoses.selectFormHandLocator(
+                                    complete, hidden, HumanoidRig.RIGHT_TOOL);
+                            HandLocatorSelection leftLocator = auxiliaryPoses.selectFormHandLocator(
+                                    complete, hidden, HumanoidRig.LEFT_TOOL);
+                            // Resolve only after the body's final transition. Neither the
+                            // previous bone-query snapshot nor a raw switch pose is authoritative.
+                            RenderFrameContext.publishFormHeldItemPoints(
+                                    frame.entity(), this, frame.entity().getMainArm(),
+                                    auxiliaryPoses.formHeldItemPose(complete, rightLocator),
+                                    auxiliaryPoses.formHeldItemPose(complete, leftLocator),
+                                    rightLocator.status() == HandLocatorSelection.Status.HIDDEN,
+                                    leftLocator.status() == HandLocatorSelection.Status.HIDDEN,
+                                    meshScale);
+                        }
+                    }
+                    poses = complete;
+                    armature = null;
+                } else {
+                    if (frame != null) {
+                        RenderFrameContext.publishHeldItemPoints(
+                                frame.entity(), this, inputPoses, null, null, null, null,
+                                null,
+                                null,
+                                false, false, false, false, Set.of());
+                    }
+                    if (AUXILIARY_FALLBACK_LOGGED.compareAndSet(false, true)) {
+                        CompatMod.LOG.warn("YSM-EF Compat: auxiliary pose matrices are unavailable");
+                    }
+                }
+            } else if (armature != null && poses != null && poses.length > armature.getJointNumber()) {
+                poses = Arrays.copyOf(poses, armature.getJointNumber());
+            }
+            ResourceLocation selectedTexture = texture != null ? texture
+                    : getRenderProperties() == null ? null : getRenderProperties().customTexturePath();
+            RenderType actualType = selectedTexture == null ? requestedType
+                    : EpicFightRenderTypes.replaceTexture(selectedTexture, requestedType);
+            actualType = ModelRenderTypes.withBackfaceCulling(actualType,
+                    allCutout && RenderFrameContext.isPrimaryBodyDraw(this));
+            // This must follow attachment publication, but precede both body emission
+            // and the mesh-only maid scale. Layers already use the scaled pose snapshot.
+            if (RenderFrameContext.hasPendingEarlyLayers(this)) {
+                // An equipment layer may render another entity using this shared mesh.
+                // Preserve this draw's reusable pose array and part visibility while it
+                // runs; do not sample animations a second time to recover the outer pose.
+                MeshDrawSnapshot snapshot = new MeshDrawSnapshot(poses, allParts);
+                poses = snapshot.poses();
+                try {
+                    RenderFrameContext.renderLayersBeforeBody(this);
+                } finally {
+                    snapshot.restoreParts();
+                }
+            }
+            // Epic Fight 21.17 shares a fixed pose+part palette across Vanilla and
+            // Iris. Nonpersistent uploads have only eight visibility words, and
+            // Iris binds only those eight words even with persistent mapping.
+            boolean persistentMapping = ClientConfig.activatePersistentBuffer
+                    && ComputeShaderProvider.supportPersistentMapping();
+            boolean irisCompute = ComputeShaderProvider.irisLoaded();
+            boolean computeCapacity = poses != null && withinComputeCapacity(
+                    poses.length, basePartCount, glowPartCount, persistentMapping, irisCompute);
+            if (ClientConfig.activateComputeShader && !computeCapacity
+                    && COMPUTE_CAPACITY_LOGGED.compareAndSet(false, true)) {
+                CompatMod.LOG.warn(
+                        "YSM-EF Compat: compute capacity exceeded for {} "
+                                + "(poses={}, base parts={}, glow parts={}, pose capacity={}, "
+                                + "persistent mapping={}, Iris compute={}); using CPU skinning",
+                        modelId, poses == null ? -1 : poses.length,
+                        basePartCount, glowPartCount, EpicFightSharedConstants.MAX_JOINTS,
+                        persistentMapping, irisCompute);
+            }
+            boolean restoreScale = meshScale != 1.0F;
+            if (restoreScale) {
+                matrices.pushPose();
+                matrices.scale(meshScale, meshScale, meshScale);
+            }
+            try {
+                if (hasBaseGeometry) {
+                    drawSkinned(this, matrices, buffers, actualType, drawingFunction, light,
+                            red, green, blue, alpha, overlay, armature, poses, computeCapacity);
+                }
+                if (glowMesh != null) {
+                    drawSkinned(glowMesh, matrices, buffers, actualType, drawingFunction,
+                            LightTexture.FULL_BRIGHT, red, green, blue, alpha, overlay,
+                            armature, poses, computeCapacity);
+                }
+            } finally {
+                if (restoreScale) {
+                    matrices.popPose();
+                }
             }
         } finally {
-            if (restoreScale) {
-                matrices.popPose();
+            if (bodyOrder != null) {
+                bodyOrder.finishBody();
             }
         }
     }

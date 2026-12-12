@@ -3,17 +3,15 @@ package net.okitsu.ysmepicfightcompat.mixin;
 import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.model.EntityModel;
 import net.minecraft.client.renderer.MultiBufferSource;
-import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.entity.LivingEntityRenderer;
 import net.minecraft.client.renderer.entity.layers.RenderLayer;
 import net.minecraft.world.entity.LivingEntity;
-import net.okitsu.ysmepicfightcompat.integration.tlm.TouhouMaidRenderBridge;
 import net.okitsu.ysmepicfightcompat.CompatMod;
+import net.okitsu.ysmepicfightcompat.integration.tlm.TouhouMaidRenderBridge;
 import net.okitsu.ysmepicfightcompat.mesh.CompatHumanoidMesh;
-import net.okitsu.ysmepicfightcompat.render.LayerBufferFlush;
-import net.okitsu.ysmepicfightcompat.render.ModelLayerOrder;
-import net.okitsu.ysmepicfightcompat.render.RenderFrameContext;
 import net.okitsu.ysmepicfightcompat.render.AttachmentArmatureScope;
+import net.okitsu.ysmepicfightcompat.render.LayerBufferFlush;
+import net.okitsu.ysmepicfightcompat.render.RenderFrameContext;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
@@ -21,9 +19,8 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-import yesman.epicfight.api.utils.math.OpenMatrix4f;
-import yesman.epicfight.api.client.model.SkinnedMesh;
 import yesman.epicfight.api.model.Armature;
+import yesman.epicfight.api.utils.math.OpenMatrix4f;
 import yesman.epicfight.client.renderer.patched.entity.PatchedLivingEntityRenderer;
 import yesman.epicfight.client.renderer.patched.layer.PatchedLayer;
 import yesman.epicfight.world.capabilities.entitypatch.LivingEntityPatch;
@@ -41,6 +38,13 @@ public abstract class PatchedLivingEntityRendererMixin {
                     "Lnet/minecraft/client/renderer/entity/LivingEntityRenderer;" +
                     "Lnet/minecraft/client/renderer/MultiBufferSource;" +
                     "Lcom/mojang/blaze3d/vertex/PoseStack;IF)V";
+    private static final String GET_OVERLAY_COORD =
+            "Lyesman/epicfight/client/renderer/patched/entity/PatchedLivingEntityRenderer;" +
+                    "getOverlayCoord(Lnet/minecraft/world/entity/LivingEntity;" +
+                    "Lyesman/epicfight/world/capabilities/entitypatch/LivingEntityPatch;F)I";
+    private static final String LIST_DECORATION_OVERLAYS =
+            "Lyesman/epicfight/world/capabilities/entitypatch/EntityDecorations;" +
+                    "listDecorationOverlays()Ljava/util/stream/Stream;";
     private static final String RENDER_LAYER =
             "renderLayer(Lnet/minecraft/client/renderer/entity/LivingEntityRenderer;" +
                     "Lyesman/epicfight/world/capabilities/entitypatch/LivingEntityPatch;" +
@@ -63,50 +67,52 @@ public abstract class PatchedLivingEntityRendererMixin {
             LivingEntityPatch<?> patch, LivingEntity entity, OpenMatrix4f[] poses,
             MultiBufferSource buffers, PoseStack matrices, int light, float partialTick);
 
-    /** Only the normal body invoke is in render; decoration draws are in its lambda. */
-    @Redirect(method = RENDER, at = @At(value = "INVOKE", target =
-            "Lyesman/epicfight/api/client/model/SkinnedMesh;draw(" +
-                    "Lcom/mojang/blaze3d/vertex/PoseStack;" +
-                    "Lnet/minecraft/client/renderer/MultiBufferSource;" +
-                    "Lnet/minecraft/client/renderer/RenderType;IFFFFI" +
-                    "Lyesman/epicfight/api/model/Armature;" +
-                    "[Lyesman/epicfight/api/utils/math/OpenMatrix4f;)V",
-            remap = false), require = 1, expect = 1, remap = false)
-    private void ysmCompat$drawBodyWithModelLayerOrder(
-            SkinnedMesh mesh, PoseStack bodyMatrices, MultiBufferSource bodyBuffers,
-            RenderType type, int bodyLight, float red, float green, float blue,
-            float alpha, int overlay, Armature armature, OpenMatrix4f[] poses,
+    /**
+     * Arms the primary body pass without redirecting SkinnedMesh#draw, which
+     * third-party equipment renderers such as Armourer's Workshop also redirect.
+     * Only the primary body call invokes getOverlayCoord; decoration draws use NO_OVERLAY.
+     */
+    @Inject(method = RENDER, at = @At(value = "INVOKE", target = GET_OVERLAY_COORD,
+            remap = false), require = 1, expect = 1, allow = 1, remap = false)
+    private void ysmCompat$armPrimaryBodyDraw(
             LivingEntity entity, LivingEntityPatch<?> patch,
             LivingEntityRenderer<LivingEntity, EntityModel<LivingEntity>> renderer,
-            MultiBufferSource buffers, PoseStack matrices, int light, float partialTick) {
-        ModelLayerOrder order = null;
-        if (mesh instanceof CompatHumanoidMesh converted) {
-            Runnable earlyLayers = null;
-            if (converted.renderLayersFirst() && !entity.isSpectator()) {
-                if (LayerBufferFlush.supports(buffers)) {
-                    earlyLayers = () -> {
-                        renderLayer(renderer, patch, entity, poses, buffers,
-                                matrices, light, partialTick);
-                        // Compute skinning draws immediately. Finish the supplied
-                        // layer buffers first, instead of merely changing enqueue order.
-                        LayerBufferFlush.flush(buffers);
-                    };
-                } else if (ysmCompat$unknownLayerBuffers.compareAndSet(false, true)) {
-                    CompatMod.LOG.warn("YSM-EF Compat: cannot flush layer buffer {}; " +
-                                    "preserving Epic Fight's layer order",
-                            buffers.getClass().getName());
-                }
-            }
-            order = RenderFrameContext.beginBodyDraw(entity, converted, earlyLayers);
+            MultiBufferSource buffers, PoseStack matrices, int light,
+            float partialTick, CallbackInfo info) {
+        CompatHumanoidMesh converted = RenderFrameContext.currentThirdPersonMeshFor(entity);
+        if (converted == null) {
+            return;
         }
-        try {
-            mesh.draw(bodyMatrices, bodyBuffers, type, bodyLight, red, green, blue,
-                    alpha, overlay, armature, poses);
-        } finally {
-            if (order != null) {
-                order.finishBody();
+        Armature armature = patch.getArmature();
+        OpenMatrix4f[] poses = armature == null ? null : armature.getPoseMatrices();
+        Runnable earlyLayers = null;
+        if (poses != null && converted.renderLayersFirst() && !entity.isSpectator()) {
+            if (LayerBufferFlush.supports(buffers)) {
+                earlyLayers = () -> {
+                    renderLayer(renderer, patch, entity, poses, buffers,
+                            matrices, light, partialTick);
+                    // Compute skinning draws immediately. Finish the supplied
+                    // layer buffers first, instead of merely changing enqueue order.
+                    LayerBufferFlush.flush(buffers);
+                };
+            } else if (ysmCompat$unknownLayerBuffers.compareAndSet(false, true)) {
+                CompatMod.LOG.warn("YSM-EF Compat: cannot flush layer buffer {}; " +
+                                "preserving Epic Fight's layer order",
+                        buffers.getClass().getName());
             }
         }
+        RenderFrameContext.armPrimaryBodyDraw(entity, converted, poses, earlyLayers);
+    }
+
+    /** Clears an unclaimed body-draw token before decoration overlays iterate. */
+    @Inject(method = RENDER, at = @At(value = "INVOKE", target = LIST_DECORATION_OVERLAYS,
+            remap = false), require = 1, expect = 1, allow = 1, remap = false)
+    private void ysmCompat$disarmPrimaryBodyDraw(
+            LivingEntity entity, LivingEntityPatch<?> patch,
+            LivingEntityRenderer<LivingEntity, EntityModel<LivingEntity>> renderer,
+            MultiBufferSource buffers, PoseStack matrices, int light,
+            float partialTick, CallbackInfo info) {
+        RenderFrameContext.disarmPrimaryBodyDraw(entity);
     }
 
     @Redirect(method = RENDER, at = @At(value = "INVOKE", target =
@@ -117,6 +123,7 @@ public abstract class PatchedLivingEntityRendererMixin {
             LivingEntityRenderer<LivingEntity, EntityModel<LivingEntity>> renderer,
             LivingEntityPatch<?> patch, LivingEntity entity, OpenMatrix4f[] poses,
             MultiBufferSource buffers, PoseStack matrices, int light, float partialTick) {
+        RenderFrameContext.disarmPrimaryBodyDraw(entity);
         if (!RenderFrameContext.layersAlreadyRendered(entity)) {
             renderLayer(renderer, patch, entity, poses, buffers, matrices, light, partialTick);
         }
@@ -137,6 +144,7 @@ public abstract class PatchedLivingEntityRendererMixin {
             LivingEntityRenderer<LivingEntity, EntityModel<LivingEntity>> renderer,
             MultiBufferSource buffers, PoseStack matrices, int light,
             float partialTick, CallbackInfo info) {
+        RenderFrameContext.disarmPrimaryBodyDraw(entity);
         TouhouMaidRenderBridge.exit(this, entity, patch);
     }
 

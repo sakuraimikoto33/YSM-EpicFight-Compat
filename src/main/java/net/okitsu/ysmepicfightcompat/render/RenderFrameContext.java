@@ -32,6 +32,11 @@ public final class RenderFrameContext {
         private final MovementAnimationType ysmMovement;
         private boolean ysmModAnimation;
         private CompatHumanoidMesh mesh;
+        @Nullable
+        private OpenMatrix4f[] canonicalBodyPoses;
+        @Nullable
+        private Runnable armedEarlyLayers;
+        private boolean primaryBodyArmed;
         private ModelLayerOrder layerOrder;
         private OpenMatrix4f[] inputPoses;
         private Vector3f rightFist;
@@ -224,6 +229,107 @@ public final class RenderFrameContext {
         return true;
     }
 
+    /**
+     * Arms the upcoming third-person primary body draw and records Epic Fight's
+     * pre-wrapper pose array before third-party redirects copy or collapse joints.
+     */
+    public static void armPrimaryBodyDraw(LivingEntity entity,
+                                          CompatHumanoidMesh mesh,
+                                          @Nullable OpenMatrix4f[] canonicalPoses,
+                                          @Nullable Runnable earlyLayers) {
+        Frame frame = current();
+        if (frame == null || frame.entity != entity || frame.firstPerson
+                || !frame.isBoundTo(mesh)
+                || frame.layerOrder != null && frame.layerOrder.bodyActive()) {
+            return;
+        }
+        if (canonicalPoses != null
+                && canonicalPoses.length >= HumanoidRig.EPIC_JOINT_COUNT) {
+            frame.canonicalBodyPoses = canonicalPoses;
+        }
+        frame.armedEarlyLayers = earlyLayers;
+        frame.primaryBodyArmed = true;
+    }
+
+    /** Drops an unclaimed primary-body token if a wrapper skipped drawing the mesh. */
+    public static void disarmPrimaryBodyDraw(LivingEntity entity) {
+        Frame frame = current();
+        if (frame != null && frame.entity == entity) {
+            frame.primaryBodyArmed = false;
+            frame.armedEarlyLayers = null;
+        }
+    }
+
+    /** Claims the armed primary body pass once inside CompatHumanoidMesh#draw. */
+    @Nullable
+    public static ModelLayerOrder claimPrimaryBodyDraw(CompatHumanoidMesh mesh) {
+        Frame frame = current();
+        if (frame == null || frame.firstPerson || !frame.isBoundTo(mesh)
+                || !frame.primaryBodyArmed
+                || frame.layerOrder != null && frame.layerOrder.bodyActive()) {
+            return null;
+        }
+        Runnable earlyLayers = frame.armedEarlyLayers;
+        frame.primaryBodyArmed = false;
+        frame.armedEarlyLayers = null;
+        frame.layerOrder = new ModelLayerOrder(earlyLayers);
+        return frame.layerOrder;
+    }
+
+    /**
+     * Captures Epic Fight's pre-draw first-person pose array before body-draw
+     * redirects (such as Armourer's Workshop) copy it and zero-scale hidden limbs.
+     */
+    public static void recordFirstPersonBodyPoses(@Nullable OpenMatrix4f[] poses) {
+        Frame frame = current();
+        if (frame != null && frame.firstPerson && frame.inputPoses == null
+                && poses != null && poses.length >= HumanoidRig.EPIC_JOINT_COUNT) {
+            frame.canonicalBodyPoses = poses;
+        }
+    }
+
+    /**
+     * Restores the canonical Epic Fight pose array when a body-draw wrapper passed a
+     * shallow copy with collapsed zero-scale limb replacements, preserving both YSM
+     * bone geometry and layer pose-source provenance.
+     */
+    @Nullable
+    public static OpenMatrix4f[] resolveBodyInputPoses(
+            CompatHumanoidMesh mesh, @Nullable OpenMatrix4f[] suppliedPoses) {
+        Frame frame = current();
+        if (frame == null || !frame.isBoundTo(mesh)) {
+            return suppliedPoses;
+        }
+        return restoreCollapsedReplacements(frame.canonicalBodyPoses, suppliedPoses);
+    }
+
+    @Nullable
+    static OpenMatrix4f[] restoreCollapsedReplacements(
+            @Nullable OpenMatrix4f[] canonical, @Nullable OpenMatrix4f[] supplied) {
+        if (canonical == null || supplied == null || canonical == supplied
+                || canonical.length < HumanoidRig.EPIC_JOINT_COUNT
+                || canonical.length != supplied.length) {
+            return supplied;
+        }
+        boolean sharedAny = false;
+        for (int joint = 0; joint < canonical.length; joint++) {
+            OpenMatrix4f expected = canonical[joint];
+            OpenMatrix4f candidate = supplied[joint];
+            if (!finite(expected) || !finite(candidate)) {
+                return supplied;
+            }
+            if (candidate == expected) {
+                sharedAny = true;
+                continue;
+            }
+            if (!collapsedMatrix(candidate)
+                    || collapsedMatrix(expected) && !zeroScaleAtOrigin(candidate)) {
+                return supplied;
+            }
+        }
+        return sharedAny ? canonical : supplied;
+    }
+
     /** Scopes the normal body draw; decoration overlays never enter this scope. */
     @Nullable
     public static ModelLayerOrder beginBodyDraw(LivingEntity entity,
@@ -235,6 +341,8 @@ public final class RenderFrameContext {
                 || frame.layerOrder != null && frame.layerOrder.bodyActive()) {
             return null;
         }
+        frame.primaryBodyArmed = false;
+        frame.armedEarlyLayers = null;
         frame.layerOrder = new ModelLayerOrder(earlyLayers);
         return frame.layerOrder;
     }
@@ -660,6 +768,13 @@ public final class RenderFrameContext {
         return frame != null && frame.entity == entity ? frame.mesh : null;
     }
 
+    @Nullable
+    public static CompatHumanoidMesh currentThirdPersonMeshFor(LivingEntity entity) {
+        Frame frame = current();
+        return frame != null && !frame.firstPerson && frame.entity == entity
+                ? frame.mesh : null;
+    }
+
     public static boolean isFirstPersonFor(LivingEntity entity) {
         Frame frame = current();
         return frame != null && frame.firstPerson && frame.entity == entity && frame.mesh != null;
@@ -721,6 +836,10 @@ public final class RenderFrameContext {
     }
 
     private static void clearPublished(Frame frame) {
+        frame.canonicalBodyPoses = null;
+        frame.armedEarlyLayers = null;
+        frame.primaryBodyArmed = false;
+        frame.layerOrder = null;
         frame.inputPoses = null;
         frame.rightFist = null;
         frame.leftFist = null;
@@ -738,6 +857,27 @@ public final class RenderFrameContext {
         frame.formOffHandPose = null;
         frame.hideFormMainHand = false;
         frame.hideFormOffHand = false;
+    }
+
+    private static boolean collapsedMatrix(@Nullable OpenMatrix4f matrix) {
+        if (matrix == null) {
+            return false;
+        }
+        float determinant = matrix.m00 * (matrix.m11 * matrix.m22 - matrix.m12 * matrix.m21)
+                - matrix.m10 * (matrix.m01 * matrix.m22 - matrix.m02 * matrix.m21)
+                + matrix.m20 * (matrix.m01 * matrix.m12 - matrix.m02 * matrix.m11);
+        return Float.isFinite(determinant) && Math.abs(determinant) < 1.0E-8F;
+    }
+
+    private static boolean zeroScaleAtOrigin(OpenMatrix4f matrix) {
+        return Math.abs(matrix.m00) < 1.0E-8F && Math.abs(matrix.m01) < 1.0E-8F
+                && Math.abs(matrix.m02) < 1.0E-8F && Math.abs(matrix.m03) < 1.0E-8F
+                && Math.abs(matrix.m10) < 1.0E-8F && Math.abs(matrix.m11) < 1.0E-8F
+                && Math.abs(matrix.m12) < 1.0E-8F && Math.abs(matrix.m13) < 1.0E-8F
+                && Math.abs(matrix.m20) < 1.0E-8F && Math.abs(matrix.m21) < 1.0E-8F
+                && Math.abs(matrix.m22) < 1.0E-8F && Math.abs(matrix.m23) < 1.0E-8F
+                && Math.abs(matrix.m30) < 1.0E-8F && Math.abs(matrix.m31) < 1.0E-8F
+                && Math.abs(matrix.m32) < 1.0E-8F;
     }
 
     private static boolean finite(@Nullable Vector3f value) {

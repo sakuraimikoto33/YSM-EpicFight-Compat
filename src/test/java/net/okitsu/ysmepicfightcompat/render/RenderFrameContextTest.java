@@ -49,6 +49,94 @@ class RenderFrameContextTest {
     }
 
     @Test
+    void armedPrimaryBodyDrawIsClaimedOnceAndDisarmedWhenSkipped() {
+        RenderFrameContext.Frame outer = RenderFrameContext.pushThirdPerson(null);
+        java.util.concurrent.atomic.AtomicInteger layers =
+                new java.util.concurrent.atomic.AtomicInteger();
+        OpenMatrix4f[] canonical = poses(HumanoidRig.EPIC_JOINT_COUNT);
+        RenderFrameContext.armPrimaryBodyDraw(null, null, canonical, layers::incrementAndGet);
+        assertFalse(RenderFrameContext.isPrimaryBodyDraw(null));
+
+        RenderFrameContext.Frame inner = RenderFrameContext.pushThirdPerson(null);
+        assertNull(RenderFrameContext.claimPrimaryBodyDraw(null));
+        RenderFrameContext.pop(inner);
+
+        ModelLayerOrder claimed = RenderFrameContext.claimPrimaryBodyDraw(null);
+        assertNotNull(claimed);
+        assertTrue(RenderFrameContext.isPrimaryBodyDraw(null));
+        assertNull(RenderFrameContext.claimPrimaryBodyDraw(null));
+        RenderFrameContext.renderLayersBeforeBody(null);
+        assertEquals(1, layers.get());
+        assertTrue(RenderFrameContext.layersAlreadyRendered(null));
+        claimed.finishBody();
+        assertFalse(RenderFrameContext.isPrimaryBodyDraw(null));
+        assertNull(RenderFrameContext.claimPrimaryBodyDraw(null));
+        RenderFrameContext.pop(outer);
+
+        RenderFrameContext.Frame skipped = RenderFrameContext.pushThirdPerson(null);
+        RenderFrameContext.armPrimaryBodyDraw(null, null, canonical, () -> fail());
+        RenderFrameContext.disarmPrimaryBodyDraw(null);
+        assertNull(RenderFrameContext.claimPrimaryBodyDraw(null));
+        assertFalse(RenderFrameContext.layersAlreadyRendered(null));
+        RenderFrameContext.pop(skipped);
+    }
+
+    @Test
+    void restoresCanonicalPosesWhenThirdPartyWrapperZeroScalesHiddenLimbs() {
+        for (int count : new int[]{HumanoidRig.EPIC_JOINT_COUNT,
+                HumanoidRig.EPIC_JOINT_COUNT + 3}) {
+            OpenMatrix4f[] canonical = poses(count);
+            OpenMatrix4f[] overridePoses = Arrays.copyOf(canonical, count);
+            for (int hiddenJoint : new int[]{HumanoidRig.HEAD, HumanoidRig.CHEST,
+                    HumanoidRig.TORSO, HumanoidRig.LEFT_ARM, HumanoidRig.RIGHT_ARM,
+                    HumanoidRig.LEFT_LEG, HumanoidRig.RIGHT_LEG}) {
+                overridePoses[hiddenJoint] = OpenMatrix4f.createScale(0.0F, 0.0F, 0.0F);
+            }
+
+            RenderFrameContext.Frame thirdPerson = RenderFrameContext.pushThirdPerson(null);
+            RenderFrameContext.armPrimaryBodyDraw(null, null, canonical, null);
+            OpenMatrix4f[] resolvedThird =
+                    RenderFrameContext.resolveBodyInputPoses(null, overridePoses);
+            assertSame(canonical, resolvedThird);
+            publishAllAttachments(resolvedThird);
+            assertAllPublishedAttachments(canonical);
+            RenderFrameContext.pop(thirdPerson);
+
+            RenderFrameContext.Frame firstPerson =
+                    RenderFrameContext.pushFirstPerson(null, Map.of(), true);
+            RenderFrameContext.recordFirstPersonBodyPoses(canonical);
+            OpenMatrix4f[] resolvedFirst =
+                    RenderFrameContext.resolveBodyInputPoses(null, overridePoses);
+            assertSame(canonical, resolvedFirst);
+            publishAllAttachments(resolvedFirst);
+            assertAllPublishedAttachments(canonical);
+            // A post-publication snapshot read must not overwrite the body's canonical source.
+            RenderFrameContext.recordFirstPersonBodyPoses(poses(count));
+            assertAllPublishedAttachments(canonical);
+            RenderFrameContext.pop(firstPerson);
+
+            OpenMatrix4f[] nonCollapsedReplacement = Arrays.copyOf(canonical, count);
+            nonCollapsedReplacement[HumanoidRig.CHEST] =
+                    new OpenMatrix4f(canonical[HumanoidRig.CHEST]);
+            assertSame(nonCollapsedReplacement, RenderFrameContext.restoreCollapsedReplacements(
+                    canonical, nonCollapsedReplacement));
+
+            OpenMatrix4f[] allCollapsedWithoutSharedSkeleton = new OpenMatrix4f[count];
+            Arrays.fill(allCollapsedWithoutSharedSkeleton,
+                    OpenMatrix4f.createScale(0.0F, 0.0F, 0.0F));
+            assertSame(allCollapsedWithoutSharedSkeleton,
+                    RenderFrameContext.restoreCollapsedReplacements(
+                            canonical, allCollapsedWithoutSharedSkeleton));
+
+            OpenMatrix4f[] nonFinite = Arrays.copyOf(canonical, count);
+            nonFinite[HumanoidRig.HEAD] = new OpenMatrix4f();
+            nonFinite[HumanoidRig.HEAD].m00 = Float.NaN;
+            assertSame(nonFinite, RenderFrameContext.restoreCollapsedReplacements(
+                    canonical, nonFinite));
+        }
+    }
+
+    @Test
     void firstPersonKeepsMaterialFlagsButDoesNotReorderThirdPersonLayers() {
         RenderFrameContext.pushFirstPerson(null, Map.of(), true);
         assertTrue(RenderFrameContext.isPrimaryBodyDraw(null));
