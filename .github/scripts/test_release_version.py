@@ -3,11 +3,13 @@
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from release_version import (
     SemVer,
     decide_release,
     history_url,
+    main,
     read_gradle_property,
     render_release_notes,
 )
@@ -36,9 +38,13 @@ class SemVerTest(unittest.TestCase):
     def test_build_metadata_does_not_change_precedence(self) -> None:
         self.assertEqual(SemVer.parse("1.0.0+build.1"), SemVer.parse("1.0.0+build.2"))
 
-    def test_prerelease_detection(self) -> None:
+    def test_prerelease_and_curseforge_channel_detection(self) -> None:
         self.assertTrue(SemVer.parse("0.2.0-beta.1").is_prerelease)
         self.assertFalse(SemVer.parse("0.2.0").is_prerelease)
+        self.assertEqual("alpha", SemVer.parse("1.2.0-alpha.1").curseforge_release_type)
+        self.assertEqual("beta", SemVer.parse("1.2.0-beta.1").curseforge_release_type)
+        self.assertEqual("beta", SemVer.parse("1.2.0-rc.1").curseforge_release_type)
+        self.assertEqual("release", SemVer.parse("1.2.0").curseforge_release_type)
 
     def test_invalid_versions_are_rejected(self) -> None:
         invalid = ["1", "1.0", "01.0.0", "1.01.0", "1.0.01", "1.0.0-01"]
@@ -115,24 +121,75 @@ class InputOutputTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 read_gradle_property(path, "mod_version")
 
-    def test_history_links(self) -> None:
+    def test_history_links_compare_previous_tag_and_release_tag(self) -> None:
         self.assertEqual(
-            "https://github.com/owner/repo/compare/0.1.1-mc1.20.1...abc123",
-            history_url("owner/repo", "abc123", "0.1.1-mc1.20.1"),
+            "https://github.com/sakuraimikoto33/YSM-EpicFight-Compat/compare/1.0.0-mc1.21.1...1.1.0-mc1.21.1",
+            history_url(
+                "sakuraimikoto33/YSM-EpicFight-Compat",
+                "1.1.0-mc1.21.1",
+                "1.0.0-mc1.21.1",
+            ),
         )
         self.assertEqual(
-            "https://github.com/owner/repo/commits/abc123",
-            history_url("owner/repo", "abc123", None),
+            "https://github.com/sakuraimikoto33/YSM-EpicFight-Compat/commits/1.0.0-mc1.21.1",
+            history_url(
+                "sakuraimikoto33/YSM-EpicFight-Compat",
+                "1.0.0-mc1.21.1",
+                None,
+            ),
         )
+
+    def test_main_outputs_tag_to_tag_compare_link_even_when_target_sha_is_passed(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            props = root / "gradle.properties"
+            props.write_text(
+                "minecraft_version=1.21.1\n"
+                "mod_version=1.1.0\n"
+                "ysm_mapping_api_version_range=0.1.8\n",
+                encoding="utf-8",
+            )
+            out = root / "github_output.txt"
+            notes = root / "release-notes.md"
+
+            with patch("release_version.git_tags", return_value=["1.0.0-mc1.21.1"]):
+                code = main(
+                    [
+                        "--properties",
+                        str(props),
+                        "--github-output",
+                        str(out),
+                        "--repository",
+                        "sakuraimikoto33/YSM-EpicFight-Compat",
+                        "--target",
+                        "86448546e1e245699e14f24e2264894566ed0e19",
+                        "--release-notes",
+                        str(notes),
+                    ]
+                )
+
+            self.assertEqual(0, code)
+            outputs = dict(
+                line.split("=", 1)
+                for line in out.read_text(encoding="utf-8").splitlines()
+            )
+            expected_url = (
+                "https://github.com/sakuraimikoto33/YSM-EpicFight-Compat/"
+                "compare/1.0.0-mc1.21.1...1.1.0-mc1.21.1"
+            )
+            self.assertEqual(expected_url, outputs["history_url"])
+            self.assertIn(f"[Full Changelog]({expected_url})", notes.read_text(encoding="utf-8"))
 
     def test_release_notes_include_required_mapping_api_version(self) -> None:
         self.assertEqual(
             "## Required dependency\n\n"
             "- [YSM Mapping API](https://github.com/sakuraimikoto33/"
             "YSM-Mapping-API/releases?q=mc1.20.1) 0.1.6 or later is required.\n\n"
-            "[Full Changelog](https://github.com/owner/repo/compare/old...new)\n",
+            "[Full Changelog](https://github.com/owner/repo/compare/0.5.0-mc1.20.1...0.5.1-mc1.20.1)\n",
             render_release_notes(
-                "https://github.com/owner/repo/compare/old...new",
+                "https://github.com/owner/repo/compare/0.5.0-mc1.20.1...0.5.1-mc1.20.1",
                 "0.1.6",
                 "1.20.1",
             ),

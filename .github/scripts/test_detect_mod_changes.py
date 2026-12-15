@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -12,6 +13,8 @@ from detect_mod_changes import (
     artifact_name_prefix,
     detect_changes,
     is_build_relevant_path,
+    main,
+    read_active_minecraft_branches,
     select_latest_artifact,
 )
 
@@ -54,6 +57,7 @@ class PathClassificationTest(unittest.TestCase):
         for path in (
             ".agents/skills/example/SKILL.md",
             ".github/workflows/build.yml",
+            ".github/workflows/release.yml",
             "docs/implementation.md",
             "assets/logo.png",
             "AGENTS.md",
@@ -77,6 +81,102 @@ class PathClassificationTest(unittest.TestCase):
         ):
             with self.subTest(path=path):
                 self.assertTrue(is_build_relevant_path(path))
+
+
+class ActiveBranchesAndManualSelectionTest(unittest.TestCase):
+    def test_reads_active_minecraft_branches_with_comments_and_deduplication(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "active-minecraft-branches.txt"
+            path.write_text(
+                "# Active targets\n\nmc/1.20.1\nmc/1.21.1\nmc/1.20.1\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                ("mc/1.20.1", "mc/1.21.1"),
+                read_active_minecraft_branches(path),
+            )
+
+    def test_rejects_non_mc_branch_entry(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "active-minecraft-branches.txt"
+            path.write_text("main\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                read_active_minecraft_branches(path)
+
+    def test_manual_dispatch_on_main_selects_all_active_branches(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            active = root / ".agents" / "active-minecraft-branches.txt"
+            active.parent.mkdir(parents=True)
+            active.write_text("mc/1.20.1\nmc/1.21.1\n", encoding="utf-8")
+            out = root / "output.txt"
+            summary = root / "summary.md"
+
+            code = main(
+                [
+                    "--repository",
+                    str(root),
+                    "--manual",
+                    "--github-ref-name",
+                    "main",
+                    "--github-output",
+                    str(out),
+                    "--github-step-summary",
+                    str(summary),
+                ]
+            )
+
+            self.assertEqual(0, code)
+            lines = dict(
+                line.split("=", 1)
+                for line in out.read_text(encoding="utf-8").splitlines()
+            )
+            self.assertEqual("true", lines["mod_changed"])
+            self.assertEqual(
+                ["mc/1.20.1", "mc/1.21.1"],
+                json.loads(lines["branches_json"]),
+            )
+            self.assertIn("Release workflow triggered: **false**", summary.read_text(encoding="utf-8"))
+
+    def test_manual_dispatch_on_mc_branch_selects_only_that_branch(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            out = root / "output.txt"
+
+            code = main(
+                [
+                    "--repository",
+                    str(root),
+                    "--manual",
+                    "--github-ref-name",
+                    "mc/1.21.1",
+                    "--github-output",
+                    str(out),
+                ]
+            )
+
+            self.assertEqual(0, code)
+            lines = dict(
+                line.split("=", 1)
+                for line in out.read_text(encoding="utf-8").splitlines()
+            )
+            self.assertEqual("true", lines["mod_changed"])
+            self.assertEqual(["mc/1.21.1"], json.loads(lines["branches_json"]))
+
+    def test_manual_dispatch_rejects_unrelated_branch(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            code = main(
+                [
+                    "--repository",
+                    directory,
+                    "--manual",
+                    "--github-ref-name",
+                    "feature/experimental",
+                ]
+            )
+            self.assertEqual(1, code)
 
 
 class ArtifactReferenceTest(unittest.TestCase):
@@ -128,6 +228,29 @@ class ArtifactReferenceTest(unittest.TestCase):
             "https://github.com/example/repository/actions/runs/103/artifacts/13",
             artifact.web_url("https://github.com", "example/repository"),
         )
+
+    def test_main_manual_matrix_artifact_matches_exact_branch_only(self) -> None:
+        artifacts = [
+            {
+                "id": 20,
+                "name": "ysm-epicfight-compat-mc-1.20.1-foo-0123456789ab",
+                "expired": False,
+                "created_at": "2026-05-02T00:00:00Z",
+                "workflow_run": {"id": 200, "head_branch": "main"},
+            },
+            {
+                "id": 21,
+                "name": "ysm-epicfight-compat-mc-1.20.1-abcdef012345",
+                "expired": False,
+                "created_at": "2026-05-01T00:00:00Z",
+                "workflow_run": {"id": 201, "head_branch": "main"},
+            },
+        ]
+
+        artifact = select_latest_artifact(artifacts, "mc/1.20.1")
+        self.assertIsNotNone(artifact)
+        assert artifact is not None
+        self.assertEqual(21, artifact.artifact_id)
 
     def test_skipped_build_summary_contains_artifact_link(self) -> None:
         decision = ChangeDecision(False, 2, (), "documentation only")
