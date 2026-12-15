@@ -159,7 +159,7 @@ class CachePreferencesTest {
 
         assertCommentTail(ClientPreferences.CLIENT_SPEC,
                 List.of("common", "models", "exclusions", "heldItemModelExclusions"),
-                "Example: \"wine_fox/21_saint\" = [\"minecraft:diamond_sword\", \"#forge:tools/bows\"].",
+                "Example: \"wine_fox/21_saint\" = [\"minecraft:diamond_sword\", \"#c:tools/bow\"].",
                 "Default: {}");
         assertCommentTail(ClientPreferences.CLIENT_SPEC,
                 List.of("common", "models", "exclusions", "projectileModelExclusions"),
@@ -171,7 +171,7 @@ class CachePreferencesTest {
                 "Default: {}");
         assertCommentTail(ClientPreferences.CLIENT_SPEC,
                 List.of("common", "animations", "exclusions", "heldItemSwitchAnimationExclusions"),
-                "Example: \"wine_fox/05_magical\" = [\"minecraft:diamond_pickaxe\", \"minecraft:air\", \"#forge:tools/pickaxes\"].",
+                "Example: \"wine_fox/05_magical\" = [\"minecraft:diamond_pickaxe\", \"minecraft:air\", \"#minecraft:pickaxes\"].",
                 "Default: {}");
         assertCommentTail(ClientPreferences.CLIENT_SPEC,
                 List.of("common", "animations", "exclusions", "movementAnimationExclusions"),

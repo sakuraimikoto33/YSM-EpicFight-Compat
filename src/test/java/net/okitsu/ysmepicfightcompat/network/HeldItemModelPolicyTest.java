@@ -19,13 +19,13 @@ class HeldItemModelPolicyTest {
     private static final ResourceLocation SWORD = ResourceLocation.fromNamespaceAndPath(
             "minecraft", "diamond_sword");
     private static final ResourceLocation BOW_TAG = ResourceLocation.fromNamespaceAndPath(
-            "forge", "tools/bows");
+            "c", "tools/bow");
 
     @Test
     void appliesExclusionsOnlyToTheirSelectedModel() {
         HeldItemModelPolicy policy = HeldItemModelPolicy.create(true, Map.of(
                 "wine_fox/21_saint", List.of(
-                        "minecraft:diamond_sword", "#forge:tools/bows")));
+                        "minecraft:diamond_sword", "#c:tools/bow")));
 
         assertFalse(policy.usesYsm("wine_fox/21_saint", SWORD,
                 ignored -> false));
@@ -63,7 +63,7 @@ class HeldItemModelPolicyTest {
     void validatesSelectorsInsideEachModelTableEntry() {
         assertFalse(HeldItemModelPolicy.isValidSelector("#"));
         assertTrue(HeldItemModelPolicy.isValidSelector("minecraft:diamond_sword"));
-        assertTrue(HeldItemModelPolicy.isValidSelector("#forge:tools/bows"));
+        assertTrue(HeldItemModelPolicy.isValidSelector("#c:tools/bow"));
         assertThrows(IllegalArgumentException.class, () ->
                 HeldItemModelPolicy.create(true, Map.of(
                         "wine_fox/21_saint", List.of("not a valid item"))));
@@ -73,7 +73,7 @@ class HeldItemModelPolicyTest {
     void encodesModelIdsAsTomlTableKeysAndRestoresThem() {
         Map<String, List<String>> expected = Map.of(
                 "wine_fox/21_saint", List.of(
-                        "minecraft:diamond_sword", "#forge:tools/bows"));
+                        "minecraft:diamond_sword", "#c:tools/bow"));
         Config encoded = HeldItemModelPolicy.encodeConfiguration(expected);
 
         assertTrue(HeldItemModelPolicy.isValidConfiguration(encoded));

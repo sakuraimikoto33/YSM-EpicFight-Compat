@@ -178,7 +178,7 @@ public final class ClientPreferences {
                 .comment("Model-specific item IDs or #item_tags that disable YSM held-item models.",
                         "The list never enables YSM held-item models when the main setting is disabled.",
                         "Rule contents remain local; only resolved per-hand display state is synchronized.",
-                        "Example: \"wine_fox/21_saint\" = [\"minecraft:diamond_sword\", \"#forge:tools/bows\"].",
+                        "Example: \"wine_fox/21_saint\" = [\"minecraft:diamond_sword\", \"#c:tools/bow\"].",
                         "Default: {}")
                 .translation("config.ysm_epicfight_compat.held_item_model_exclusions")
                 .define("heldItemModelExclusions", Config::inMemory,
@@ -256,7 +256,7 @@ public final class ClientPreferences {
                         "The list never enables YSM switch animations when the main setting is disabled.",
                         "Use minecraft:air to target the animation that switches to an empty hand.",
                         "Only the resolved per-hand animation state is synchronized; these rules remain local.",
-                        "Example: \"wine_fox/05_magical\" = [\"minecraft:diamond_pickaxe\", \"minecraft:air\", \"#forge:tools/pickaxes\"].",
+                        "Example: \"wine_fox/05_magical\" = [\"minecraft:diamond_pickaxe\", \"minecraft:air\", \"#minecraft:pickaxes\"].",
                         "Default: {}")
                 .translation("config.ysm_epicfight_compat.held_item_switch_animation_exclusions")
                 .define("heldItemSwitchAnimationExclusions", Config::inMemory,
