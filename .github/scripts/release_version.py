@@ -72,6 +72,15 @@ class SemVer:
     def is_prerelease(self) -> bool:
         return self.prerelease is not None
 
+    @property
+    def curseforge_release_type(self) -> str:
+        if self.prerelease is None:
+            return "release"
+        first = str(self.prerelease[0]).lower()
+        if first == "alpha" or first.startswith("alpha"):
+            return "alpha"
+        return "beta"
+
     def compare(self, other: "SemVer") -> int:
         own_core = (self.major, self.minor, self.patch)
         other_core = (other.major, other.minor, other.patch)
@@ -192,14 +201,16 @@ def decide_release(
     )
 
 
-def history_url(repository: str, target: str, previous_tag: str | None) -> str:
-    encoded_target = quote(target, safe="")
+def history_url(
+    repository: str, release_tag: str, previous_tag: str | None
+) -> str:
+    encoded_release_tag = quote(release_tag, safe="")
     if previous_tag is None:
-        return f"https://github.com/{repository}/commits/{encoded_target}"
+        return f"https://github.com/{repository}/commits/{encoded_release_tag}"
     encoded_previous = quote(previous_tag, safe="")
     return (
         f"https://github.com/{repository}/compare/"
-        f"{encoded_previous}...{encoded_target}"
+        f"{encoded_previous}...{encoded_release_tag}"
     )
 
 
@@ -241,21 +252,21 @@ def write_github_output(path: Path, values: dict[str, str]) -> None:
             output.write(f"{key}={value}\n")
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(arguments: Iterable[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--properties", type=Path, default=Path("gradle.properties"))
     parser.add_argument("--github-output", type=Path, required=True)
     parser.add_argument("--repository", default=os.environ.get("GITHUB_REPOSITORY"))
-    parser.add_argument("--target", default=os.environ.get("GITHUB_SHA"))
+    parser.add_argument("--target", default=os.environ.get("GITHUB_SHA", ""))
     parser.add_argument("--release-notes", type=Path)
-    return parser.parse_args()
+    return parser.parse_args(list(arguments) if arguments is not None else None)
 
 
-def main() -> int:
-    args = parse_args()
+def main(arguments: Iterable[str] | None = None) -> int:
+    args = parse_args(arguments)
     try:
-        if not args.repository or not args.target:
-            raise ValueError("repository and target are required")
+        if not args.repository:
+            raise ValueError("repository is required")
 
         mod_version = read_gradle_property(args.properties, "mod_version")
         minecraft_version = read_gradle_property(args.properties, "minecraft_version")
@@ -281,7 +292,7 @@ def main() -> int:
             "prerelease": str(decision.prerelease).lower(),
             "mapping_api_minimum_version": mapping_api_minimum_version,
             "history_url": history_url(
-                args.repository, args.target, decision.previous_tag
+                args.repository, decision.tag, decision.previous_tag
             ),
         }
         write_github_output(args.github_output, output_values)
