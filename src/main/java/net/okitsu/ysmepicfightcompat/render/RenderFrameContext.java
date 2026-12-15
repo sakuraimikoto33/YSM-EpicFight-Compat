@@ -56,6 +56,7 @@ public final class RenderFrameContext {
         private boolean hideFormMainHand;
         private boolean hideFormOffHand;
         private int formItemDrawDepth;
+        private float twoHandCouplingWeight;
 
         private Frame(LivingEntity entity, boolean firstPerson,
                       Map<String, Boolean> visibleParts, boolean showUnlistedParts,
@@ -388,6 +389,28 @@ public final class RenderFrameContext {
                                              boolean mainHandItemSwitchUsesOffArmTool,
                                              boolean suppressHeldItemPose,
                                              Set<InteractionHand> ladderItemsInHand) {
+        publishHeldItemPoints(entity, mesh, inputPoses, rightFist, leftFist,
+                rightAuthoredItemPose, leftAuthoredItemPose, elytraLocatorPose,
+                attachmentPoses, suppressRightHeldItem, suppressLeftHeldItem,
+                mainHandItemSwitchUsesOffArmTool, suppressHeldItemPose,
+                ladderItemsInHand, 0.0F);
+    }
+
+    /** Publishes copies of the final attachment state, including two-hand coupling weight. */
+    public static void publishHeldItemPoints(LivingEntity entity, CompatHumanoidMesh mesh,
+                                             OpenMatrix4f[] inputPoses,
+                                             @Nullable Vector3f rightFist,
+                                             @Nullable Vector3f leftFist,
+                                             @Nullable OpenMatrix4f rightAuthoredItemPose,
+                                             @Nullable OpenMatrix4f leftAuthoredItemPose,
+                                             @Nullable OpenMatrix4f elytraLocatorPose,
+                                             @Nullable OpenMatrix4f[] attachmentPoses,
+                                             boolean suppressRightHeldItem,
+                                             boolean suppressLeftHeldItem,
+                                             boolean mainHandItemSwitchUsesOffArmTool,
+                                             boolean suppressHeldItemPose,
+                                             Set<InteractionHand> ladderItemsInHand,
+                                             float twoHandCouplingWeight) {
         Frame frame = current();
         if (frame == null || frame.entity != entity || frame.mesh != mesh
                 || inputPoses == null) {
@@ -415,6 +438,8 @@ public final class RenderFrameContext {
         frame.formOffHandPose = null;
         frame.hideFormMainHand = false;
         frame.hideFormOffHand = false;
+        frame.twoHandCouplingWeight = Float.isFinite(twoHandCouplingWeight)
+                ? Math.max(0.0F, Math.min(1.0F, twoHandCouplingWeight)) : 0.0F;
     }
 
     /**
@@ -831,6 +856,20 @@ public final class RenderFrameContext {
         return usesMainArm == (mainArm == HumanoidArm.RIGHT);
     }
 
+    static float twoHandCouplingWeight(
+            LivingEntity entity, CompatHumanoidMesh mesh,
+            @Nullable OpenMatrix4f[] requestedPoses) {
+        Frame frame = current();
+        if (frame == null || frame.entity != entity || frame.mesh != mesh
+                || frame.formItemDrawDepth > 0 || requestedPoses == null
+                || (!sameBodyPoseSource(frame.inputPoses, requestedPoses)
+                && requestedPoses != frame.attachmentPoses
+                && !AttachmentArmatureScope.isDisplayedPoseArray(requestedPoses))) {
+            return 0.0F;
+        }
+        return frame.twoHandCouplingWeight;
+    }
+
     public static void clear() {
         CURRENT.remove();
     }
@@ -857,6 +896,7 @@ public final class RenderFrameContext {
         frame.formOffHandPose = null;
         frame.hideFormMainHand = false;
         frame.hideFormOffHand = false;
+        frame.twoHandCouplingWeight = 0.0F;
     }
 
     private static boolean collapsedMatrix(@Nullable OpenMatrix4f matrix) {

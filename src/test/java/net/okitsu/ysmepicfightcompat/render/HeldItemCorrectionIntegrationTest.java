@@ -435,6 +435,61 @@ class HeldItemCorrectionIntegrationTest {
                 body[HumanoidRig.RIGHT_TOOL], false);
     }
 
+    @Test
+    void sheathedCouplingPreservesRelativeBladeAndScabbardMatrixAcrossOpposedToolAxes() {
+        Armature armature = armature();
+        TestPatch patch = new TestPatch(armature);
+        CompatHumanoidMesh mesh = mesh();
+        bind(mesh);
+        OpenMatrix4f[] body = poses();
+        OpenMatrix4f[] displayed = poses();
+        // Mimic hold_uchigatana_sheath: Tool_R and Tool_L have opposite local Z axes
+        // while preserving Epic Fight's world-space blade-to-scabbard offset.
+        displayed[HumanoidRig.RIGHT_TOOL] = new OpenMatrix4f()
+                .translate(-0.26F, 1.01F, -0.09F)
+                .rotateDeg(35, Vec3f.Y_AXIS)
+                .rotateDeg(-20, Vec3f.X_AXIS);
+        displayed[HumanoidRig.LEFT_TOOL] = new OpenMatrix4f()
+                .translate(0.02F, 0.84F, 0.21F)
+                .rotateDeg(35, Vec3f.Y_AXIS)
+                .rotateDeg(160, Vec3f.X_AXIS);
+
+        OpenMatrix4f mainItem = new OpenMatrix4f().translate(0, 0, -0.13F)
+                .rotateDeg(-90, Vec3f.X_AXIS);
+        OpenMatrix4f offItem = new OpenMatrix4f().translate(0, 0.02F, -0.11F)
+                .rotateDeg(-90, Vec3f.X_AXIS);
+        OpenMatrix4f expectedRelative = OpenMatrix4f.mul(
+                OpenMatrix4f.invert(OpenMatrix4f.mul(
+                        displayed[HumanoidRig.LEFT_TOOL], offItem, null), null),
+                OpenMatrix4f.mul(displayed[HumanoidRig.RIGHT_TOOL], mainItem, null),
+                null);
+
+        RenderFrameContext.publishHeldItemPoints(null, mesh, body,
+                new Vector3f(-0.26F, 1.01F, -0.09F),
+                new Vector3f(0.02F, 0.84F, 0.21F),
+                null, null, null, displayed,
+                false, false, false, false, Set.of(), 1.0F);
+
+        OpenMatrix4f resolvedMain = HeldItemPoseResolver.resolveCorrection(
+                patch, body, new OpenMatrix4f(mainItem), body[HumanoidRig.RIGHT_TOOL]);
+        OpenMatrix4f resolvedOff = HeldItemPoseResolver.resolveCorrection(
+                patch, body, new OpenMatrix4f(offItem), body[HumanoidRig.LEFT_TOOL]);
+        OpenMatrix4f actualRelative = OpenMatrix4f.mul(
+                OpenMatrix4f.invert(resolvedOff, null), resolvedMain, null);
+        assertMatrixEquals(expectedRelative, actualRelative);
+
+        OpenMatrix4f[] scoped = RenderFrameContext.resolvePatchedLayerPoses(body);
+        try (var ignored = AttachmentArmatureScope.open(armature, body, scoped)) {
+            OpenMatrix4f scopedMain = HeldItemPoseResolver.resolveCorrection(
+                    patch, scoped, new OpenMatrix4f(mainItem), scoped[HumanoidRig.RIGHT_TOOL]);
+            OpenMatrix4f scopedOff = HeldItemPoseResolver.resolveCorrection(
+                    patch, scoped, new OpenMatrix4f(offItem), scoped[HumanoidRig.LEFT_TOOL]);
+            OpenMatrix4f scopedRelative = OpenMatrix4f.mul(
+                    OpenMatrix4f.invert(scopedOff, null), scopedMain, null);
+            assertMatrixEquals(expectedRelative, scopedRelative);
+        }
+    }
+
     private static void bind(CompatHumanoidMesh mesh) {
         RenderFrameContext.pushThirdPerson(null);
         assertTrue(RenderFrameContext.bindMesh(null, false, mesh));
