@@ -1,0 +1,289 @@
+name: Release
+
+on:
+  workflow_run:
+    workflows:
+      - Build
+    types:
+      - completed
+    branches:
+      - "mc/**"
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: release-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
+jobs:
+  decide:
+    name: Evaluate release
+    if: >-
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_branch, 'mc/')
+    runs-on: ubuntu-latest
+    outputs:
+      should_release: ${{ steps.decision.outputs.should_release || 'false' }}
+      artifact_name: ${{ steps.artifact.outputs.artifact_name }}
+      tag: ${{ steps.decision.outputs.tag }}
+      previous_tag: ${{ steps.decision.outputs.previous_tag }}
+      prerelease: ${{ steps.decision.outputs.prerelease }}
+      mod_version: ${{ steps.decision.outputs.mod_version }}
+      minecraft_version: ${{ steps.decision.outputs.minecraft_version }}
+      mapping_api_minimum_version: ${{ steps.decision.outputs.mapping_api_minimum_version }}
+      history_url: ${{ steps.decision.outputs.history_url }}
+
+    steps:
+      - name: Check upstream build artifact
+        id: artifact
+        shell: bash
+        env:
+          GH_API_URL: ${{ github.api_url }}
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from urllib.parse import quote
+          from urllib.request import Request, urlopen
+
+          api_url = os.environ["GH_API_URL"].rstrip("/")
+          repo = quote(os.environ["GH_REPO"], safe="/")
+          run_id = os.environ["RUN_ID"]
+          branch = os.environ["HEAD_BRANCH"]
+          head_sha = os.environ["HEAD_SHA"]
+          token = os.environ["GH_TOKEN"]
+
+          safe_branch = branch.replace("/", "-")
+          expected_name = f"ysm-epicfight-compat-{safe_branch}-{head_sha[:12]}"
+          url = f"{api_url}/repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100"
+          req = Request(
+              url,
+              headers={
+                  "Accept": "application/vnd.github+json",
+                  "Authorization": f"Bearer {token}",
+                  "User-Agent": "YSM-EpicFight-Compat-Release-Check",
+                  "X-GitHub-Api-Version": "2022-11-28",
+              },
+          )
+          with urlopen(req, timeout=30) as resp:
+              payload = json.load(resp)
+
+          artifacts = payload.get("artifacts", []) if isinstance(payload, dict) else []
+          found = any(
+              isinstance(item, dict)
+              and item.get("name") == expected_name
+              and item.get("expired") is False
+              for item in artifacts
+          )
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8", newline="\n") as out:
+              out.write(f"found={str(found).lower()}\n")
+              out.write(f"artifact_name={expected_name if found else ''}\n")
+          PY
+
+      - name: Checkout built commit and tags
+        if: steps.artifact.outputs.found == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Refresh release tags
+        if: steps.artifact.outputs.found == 'true'
+        run: git fetch --force --tags origin
+
+      - name: Decide whether to release
+        id: decision
+        if: steps.artifact.outputs.found == 'true'
+        shell: bash
+        env:
+          GH_REPO: ${{ github.repository }}
+          TARGET_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: >-
+          python3 .github/scripts/release_version.py
+          --github-output "$GITHUB_OUTPUT"
+          --repository "$GH_REPO"
+          --target "$TARGET_SHA"
+
+      - name: Report skipped release
+        if: steps.artifact.outputs.found != 'true' || steps.decision.outputs.should_release != 'true'
+        shell: bash
+        env:
+          ARTIFACT_FOUND: ${{ steps.artifact.outputs.found }}
+          MOD_VERSION: ${{ steps.decision.outputs.mod_version }}
+          PREVIOUS_TAG: ${{ steps.decision.outputs.previous_tag }}
+        run: |
+          if [[ "$ARTIFACT_FOUND" != "true" ]]; then
+            echo "::notice::Release skipped: Build workflow skipped JAR compilation (no mod changes)."
+          elif [[ -n "$PREVIOUS_TAG" ]]; then
+            echo "::notice::Release skipped: mod_version $MOD_VERSION is not newer than $PREVIOUS_TAG."
+          else
+            echo "::notice::Release skipped for mod_version $MOD_VERSION."
+          fi
+
+  github_release:
+    name: Publish GitHub Release
+    needs: decide
+    if: needs.decide.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    outputs:
+      released: ${{ steps.create.outputs.released }}
+
+    steps:
+      - name: Checkout built commit and tags
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Download release asset
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.decide.outputs.artifact_name }}
+          path: release-assets
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ github.event.workflow_run.id }}
+
+      - name: Create GitHub release
+        id: create
+        shell: bash
+        env:
+          CANDIDATE_TAG: ${{ needs.decide.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TARGET_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+
+          assets=(release-assets/*.jar)
+          if (( ${#assets[@]} == 0 )); then
+            echo "::error::No release assets were downloaded."
+            exit 1
+          fi
+
+          # Close the race between the initial decision and release creation.
+          git fetch --force --tags origin
+          recheck_output="$RUNNER_TEMP/release-recheck.out"
+          : > "$recheck_output"
+          python3 .github/scripts/release_version.py \
+            --github-output "$recheck_output" \
+            --repository "$GH_REPO" \
+            --target "$TARGET_SHA" \
+            --release-notes release-notes.md
+
+          if ! grep -Fxq 'should_release=true' "$recheck_output"; then
+            echo "::notice::Release skipped because a same or newer version was published while this workflow was running."
+            echo "released=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          tag="$(sed -n 's/^tag=//p' "$recheck_output")"
+          prerelease="$(sed -n 's/^prerelease=//p' "$recheck_output")"
+          history_url="$(sed -n 's/^history_url=//p' "$recheck_output")"
+          mapping_api_minimum_version="$(sed -n 's/^mapping_api_minimum_version=//p' "$recheck_output")"
+          if [[ "$tag" != "$CANDIDATE_TAG" || -z "$history_url" \
+            || -z "$mapping_api_minimum_version" || ! -s release-notes.md ]]; then
+            echo "::error::Release metadata changed unexpectedly during the final check."
+            exit 1
+          fi
+
+          release_args=(
+            "$tag"
+            "${assets[@]}"
+            --repo "$GH_REPO"
+            --title "$tag"
+            --target "$TARGET_SHA"
+            --notes-file release-notes.md
+          )
+          if [[ "$prerelease" == "true" ]]; then
+            release_args+=(--prerelease)
+          fi
+
+          set +e
+          create_output="$(gh release create "${release_args[@]}" 2>&1)"
+          create_status=$?
+          set -e
+          if (( create_status != 0 )); then
+            if gh release view "$tag" --repo "$GH_REPO" > /dev/null 2>&1; then
+              echo "::notice::Release $tag was created concurrently by another workflow."
+              echo "released=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            printf '%s\n' "$create_output" >&2
+            exit "$create_status"
+          fi
+
+          printf '%s\n' "$create_output"
+          echo "released=true" >> "$GITHUB_OUTPUT"
+
+  curseforge:
+    name: Publish to CurseForge
+    needs:
+      - decide
+      - github_release
+    if: >-
+      needs.decide.outputs.should_release == 'true' &&
+      needs.github_release.outputs.released == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+
+    steps:
+      - name: Checkout built commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 1
+          fetch-tags: false
+
+      - name: Download release asset
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.decide.outputs.artifact_name }}
+          path: release-assets
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ github.event.workflow_run.id }}
+
+      - name: Upload release asset to CurseForge
+        shell: bash
+        env:
+          CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
+          CURSEFORGE_PROJECT_ID: ${{ vars.CURSEFORGE_PROJECT_ID || '1682177' }}
+          MINECRAFT_VERSION: ${{ needs.decide.outputs.minecraft_version }}
+          MOD_VERSION: ${{ needs.decide.outputs.mod_version }}
+          HISTORY_URL: ${{ needs.decide.outputs.history_url }}
+          MAPPING_API_MINIMUM_VERSION: ${{ needs.decide.outputs.mapping_api_minimum_version }}
+        run: |
+          set -euo pipefail
+
+          jar="release-assets/ysm-epicfight-compat-mc${MINECRAFT_VERSION}-${MOD_VERSION}-all.jar"
+          if [[ ! -f "$jar" ]]; then
+            echo "::error::Expected distribution JAR was not found in artifact: $jar"
+            exit 1
+          fi
+
+          python3 .github/scripts/publish_curseforge.py \
+            --project-id "$CURSEFORGE_PROJECT_ID" \
+            --token-env CURSEFORGE_TOKEN \
+            --jar "$jar" \
+            --properties gradle.properties \
+            --build-gradle build.gradle \
+            --changelog-url "$HISTORY_URL" \
+            --mapping-api-minimum-version "$MAPPING_API_MINIMUM_VERSION" \
+            --github-output "$GITHUB_OUTPUT" \
+            --github-step-summary "$GITHUB_STEP_SUMMARY"

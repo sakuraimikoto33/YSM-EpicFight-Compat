@@ -17,6 +17,8 @@ from urllib.request import Request, urlopen
 
 
 OID_PATTERN = re.compile(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})")
+SHORT_SHA_SUFFIX_PATTERN = re.compile(r"[0-9a-f]{12}")
+MINECRAFT_BRANCH_PATTERN = re.compile(r"^mc/[0-9A-Za-z][0-9A-Za-z._+-]*$")
 ZERO_OIDS = {"0" * 40, "0" * 64}
 
 # These paths contain repository automation, documentation, or contributor
@@ -70,6 +72,28 @@ class GitInspectionError(RuntimeError):
 
 class ArtifactLookupError(RuntimeError):
     """Raised when retained artifacts cannot be inspected reliably."""
+
+
+def read_active_minecraft_branches(path: Path) -> tuple[str, ...]:
+    """Read active mc/* branches from .agents/active-minecraft-branches.txt."""
+    if not path.is_file():
+        raise ValueError(f"active Minecraft branches file not found: {path}")
+
+    branches: list[str] = []
+    seen: set[str] = set()
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        entry = raw_line.strip()
+        if not entry or entry.startswith("#"):
+            continue
+        if MINECRAFT_BRANCH_PATTERN.fullmatch(entry) is None:
+            raise ValueError(f"invalid active Minecraft branch entry: {entry}")
+        if entry not in seen:
+            seen.add(entry)
+            branches.append(entry)
+
+    if not branches:
+        raise ValueError(f"no active Minecraft branches configured in {path}")
+    return tuple(branches)
 
 
 def _run_git(repository: Path, *arguments: str) -> bytes:
@@ -242,6 +266,19 @@ def artifact_name_prefix(branch: str) -> str:
     return f"{ARTIFACT_NAME_PREFIX}{branch.replace('/', '-')}-"
 
 
+def _matches_branch_artifact(
+    name: str, head_branch: str | None, branch: str, expected_prefix: str
+) -> bool:
+    if not name.startswith(expected_prefix):
+        return False
+    if head_branch == branch:
+        return True
+    if head_branch == "main":
+        suffix = name[len(expected_prefix) :]
+        return SHORT_SHA_SUFFIX_PATTERN.fullmatch(suffix) is not None
+    return False
+
+
 def select_latest_artifact(
     artifacts: Iterable[dict[str, Any]], branch: str
 ) -> ArtifactReference | None:
@@ -257,11 +294,16 @@ def select_latest_artifact(
         artifact_id = artifact.get("id")
         run_id = workflow_run.get("id")
         created_at = artifact.get("created_at")
+        head_branch = workflow_run.get("head_branch")
         if (
             artifact.get("expired") is not False
-            or workflow_run.get("head_branch") != branch
             or not isinstance(name, str)
-            or not name.startswith(expected_prefix)
+            or not _matches_branch_artifact(
+                name,
+                head_branch if isinstance(head_branch, str) else None,
+                branch,
+                expected_prefix,
+            )
             or not isinstance(artifact_id, int)
             or artifact_id <= 0
             or not isinstance(run_id, int)
@@ -319,10 +361,18 @@ def fetch_latest_artifact(
     return None
 
 
-def _append_outputs(path: Path, decision: ChangeDecision) -> None:
+def _append_outputs(
+    path: Path,
+    decision: ChangeDecision,
+    branches: tuple[str, ...] | None = None,
+) -> None:
     with path.open("a", encoding="utf-8", newline="\n") as output:
         output.write(f"mod_changed={str(decision.mod_changed).lower()}\n")
         output.write(f"commits_scanned={decision.commits_scanned}\n")
+        if branches is not None:
+            output.write(
+                f"branches_json={json.dumps(list(branches), separators=(',', ':'))}\n"
+            )
 
 
 def _markdown_code(value: str) -> str:
@@ -363,6 +413,17 @@ def _append_summary(
         summary.write("\n")
 
 
+def _append_manual_summary(path: Path, source_ref: str, branches: tuple[str, ...]) -> None:
+    with path.open("a", encoding="utf-8", newline="\n") as summary:
+        summary.write("## Manual build target selection\n\n")
+        summary.write(f"- Triggered from: `{_markdown_code(source_ref)}`\n")
+        summary.write("- Release workflow triggered: **false**\n")
+        summary.write("- Target branches:\n")
+        for branch in branches:
+            summary.write(f"  - `{_markdown_code(branch)}`\n")
+        summary.write("\n")
+
+
 def _decision_json(decision: ChangeDecision) -> str:
     return json.dumps(
         {
@@ -375,11 +436,58 @@ def _decision_json(decision: ChangeDecision) -> str:
     )
 
 
+def _run_manual_mode(options: argparse.Namespace) -> int:
+    ref_name = options.github_ref_name
+    if not ref_name:
+        raise SystemExit("--github-ref-name is required with --manual")
+
+    if ref_name == "main":
+        active_file = options.repository / options.active_branches_file
+        try:
+            branches = read_active_minecraft_branches(active_file)
+        except (OSError, ValueError) as error:
+            print(f"::error::{error}")
+            return 1
+        reason = "manual dispatch on main selected all active Minecraft branches"
+    elif MINECRAFT_BRANCH_PATTERN.fullmatch(ref_name) is not None:
+        branches = (ref_name,)
+        reason = f"manual dispatch selected {ref_name}"
+    else:
+        print(
+            f"::error::Manual builds are supported only on 'main' or an 'mc/*' branch (got '{ref_name}')."
+        )
+        return 1
+
+    decision = ChangeDecision(True, 0, (), reason)
+    if options.github_output is not None:
+        _append_outputs(options.github_output, decision, branches=branches)
+    if options.github_step_summary is not None:
+        _append_manual_summary(options.github_step_summary, ref_name, branches)
+    print(
+        json.dumps(
+            {
+                "mod_changed": True,
+                "commits_scanned": 0,
+                "branches": branches,
+                "reason": reason,
+            },
+            ensure_ascii=False,
+        )
+    )
+    return 0
+
+
 def main(arguments: Iterable[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repository", type=Path, default=Path.cwd())
-    parser.add_argument("--before", required=True)
-    parser.add_argument("--after", required=True)
+    parser.add_argument("--manual", action="store_true")
+    parser.add_argument(
+        "--active-branches-file",
+        type=Path,
+        default=Path(".agents/active-minecraft-branches.txt"),
+    )
+    parser.add_argument("--before")
+    parser.add_argument("--after")
     parser.add_argument("--fetch-missing-before")
     parser.add_argument("--github-output", type=Path)
     parser.add_argument("--github-step-summary", type=Path)
@@ -389,6 +497,12 @@ def main(arguments: Iterable[str] | None = None) -> int:
     parser.add_argument("--github-server-url", default="https://github.com")
     parser.add_argument("--github-token-env")
     options = parser.parse_args(arguments)
+
+    if options.manual:
+        return _run_manual_mode(options)
+
+    if options.before is None or options.after is None:
+        parser.error("--before and --after are required unless --manual is set")
 
     try:
         decision = detect_changes(
@@ -431,8 +545,12 @@ def main(arguments: Iterable[str] | None = None) -> int:
         else:
             artifact_note = "lookup was not configured"
 
+    branches: tuple[str, ...] | None = None
+    if options.github_ref_name:
+        branches = (options.github_ref_name,) if decision.mod_changed else ()
+
     if options.github_output is not None:
-        _append_outputs(options.github_output, decision)
+        _append_outputs(options.github_output, decision, branches=branches)
     if options.github_step_summary is not None:
         _append_summary(
             options.github_step_summary,
