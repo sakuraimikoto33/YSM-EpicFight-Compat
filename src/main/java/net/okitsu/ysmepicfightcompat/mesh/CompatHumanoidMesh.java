@@ -252,14 +252,14 @@ public final class CompatHumanoidMesh extends HumanoidMesh {
                     // Capture before this composer's scratch is reused for the draw; no
                     // animation/script is reevaluated, and models without queries skip it.
                     OpenMatrix4f[] canonical = composeAnimationPose(
-                            armature, poses, animationFrame, null);
+                            armature, poses, animationFrame, null, meshScale);
                     if (canonical != null) {
                         parallelAnimations.publishBoneQueries(frame.entity(), canonical,
                                 animationFrame.hiddenBones(), frame.renderingInInventory());
                     }
                 }
                 OpenMatrix4f[] complete = composeAnimationPose(
-                        armature, poses, animationFrame, fullBodyPoseTransform);
+                        armature, poses, animationFrame, fullBodyPoseTransform, meshScale);
                 if (complete != null) {
                     Set<InteractionHand> currentItemSwitchHands = animationFrame == null
                             ? Set.of() : animationFrame.itemSwitchHands();
@@ -309,6 +309,8 @@ public final class CompatHumanoidMesh extends HumanoidMesh {
                                 complete, HumanoidRig.LEFT_TOOL) : null;
                         OpenMatrix4f elytraLocatorPose =
                                 auxiliaryPoses.elytraLocatorPose(complete);
+                        float twoHandCouplingWeight = rightItemSwitch || leftItemSwitch
+                                ? 0.0F : auxiliaryPoses.twoHandCouplingWeight();
                         boolean projectBodyAttachments = projectsDisplayedAttachments(
                                 frame.epicFightActionActive(),
                                 animationFrame != null
@@ -336,13 +338,15 @@ public final class CompatHumanoidMesh extends HumanoidMesh {
                                 animationFrame != null
                                         && animationFrame.suppressHeldItemPose(),
                                 animationFrame == null ? Set.of()
-                                        : animationFrame.ladderItemsInHand());
+                                        : animationFrame.ladderItemsInHand(),
+                                twoHandCouplingWeight);
                         if (!projectBodyAttachments) {
                             RenderFrameContext.publishHeldItemPoses(
                                     frame.entity(), this, inputPoses,
                                     auxiliaryPoses.heldItemAttachmentPoses(
                                             armature, inputPoses, rightFist, leftFist,
-                                            rightAuthoredItemPose, leftAuthoredItemPose, meshScale));
+                                            rightAuthoredItemPose, leftAuthoredItemPose,
+                                            meshScale, twoHandCouplingWeight));
                         }
                         if (!frame.firstPerson()) {
                             Set<String> hidden = animationFrame == null
@@ -443,7 +447,8 @@ public final class CompatHumanoidMesh extends HumanoidMesh {
     private OpenMatrix4f[] composeAnimationPose(
             @Nullable Armature armature, @Nullable OpenMatrix4f[] poses,
             @Nullable ParallelAnimationProgram.Frame animationFrame,
-            @Nullable OpenMatrix4f fullBodyPoseTransform) {
+            @Nullable OpenMatrix4f fullBodyPoseTransform,
+            float meshScale) {
         return auxiliaryPoses.compose(armature, poses,
                 animationFrame == null ? null : animationFrame.parallelDeltas(),
                 animationFrame == null ? null : animationFrame.wholeModelDeltas(),
@@ -455,7 +460,8 @@ public final class CompatHumanoidMesh extends HumanoidMesh {
                 animationFrame == null ? null : animationFrame.fullBodyBlendSource(),
                 animationFrame == null ? 0.0F : animationFrame.fullBodyBlendWeight(),
                 fullBodyPoseTransform,
-                animationFrame == null ? null : animationFrame.authoredDeltas());
+                animationFrame == null ? null : animationFrame.authoredDeltas(),
+                meshScale);
     }
 
     /** Authored branches also need a view rebase when no animation program is present. */

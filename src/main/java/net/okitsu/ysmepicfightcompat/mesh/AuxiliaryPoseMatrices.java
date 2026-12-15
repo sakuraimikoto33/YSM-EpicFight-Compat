@@ -51,6 +51,7 @@ public final class AuxiliaryPoseMatrices {
     private final LocalTransform attachmentBindTransform = new LocalTransform();
     private final Quaternionf attachmentHandRotation = new Quaternionf();
     private final Quaternionf attachmentHandToDisplayedRotation = new Quaternionf();
+    private final Quaternionf attachmentDisplayedFrameRotation = new Quaternionf();
     private final Quaternionf attachmentGripRotation = new Quaternionf();
     private final Vector3f attachmentGripOffset = new Vector3f();
     private final Matrix3f attachmentPolarFrame = new Matrix3f();
@@ -62,6 +63,7 @@ public final class AuxiliaryPoseMatrices {
     private final Vec4f rightDisplayedPoint = new Vec4f();
     private final Vec4f leftDisplayedPoint = new Vec4f();
     private final Vec4f attachmentPoint = new Vec4f();
+    private final TwoHandGripCoupler twoHandCoupler;
     private Armature preparedArmature;
     // Ownership metadata only: never changes the evaluated/blended body matrices.
     private float rightEpicGripWeight = 1.0F;
@@ -70,6 +72,7 @@ public final class AuxiliaryPoseMatrices {
     public AuxiliaryPoseMatrices(AuxiliaryBoneLayout layout) {
         this.layout = layout;
         retargeter = new ModelPoseRetargeter(layout);
+        twoHandCoupler = new TwoHandGripCoupler(layout);
         output = allocate(layout.totalPoseCount());
         blendScratch = new BlendScratch(layout.entries().size());
         completeBlendSource = new OpenMatrix4f[layout.entries().size()];
@@ -149,32 +152,71 @@ public final class AuxiliaryPoseMatrices {
                                   float fullBodyBlendWeight,
                                   @Nullable OpenMatrix4f fullBodyPoseTransform,
                                   @Nullable OpenMatrix4f[] authoredDeltas) {
+        return compose(armature, poses, parallelDeltas, wholeModelDeltas, heldItemDeltas,
+                replaceEpicFightPose, replaceEpicFightAnchors, suppressParallelDeltas,
+                heldItemAnchorJoints, fullBodyBlendSource, fullBodyBlendWeight,
+                fullBodyPoseTransform, authoredDeltas, 1.0F);
+    }
+
+    /** Includes entity-level mesh draw scale when coupling two-handed or sheathed grips. */
+    @Nullable
+    public OpenMatrix4f[] compose(@Nullable Armature armature, @Nullable OpenMatrix4f[] poses,
+                                  @Nullable OpenMatrix4f[] parallelDeltas,
+                                  @Nullable OpenMatrix4f[] wholeModelDeltas,
+                                  @Nullable OpenMatrix4f[] heldItemDeltas,
+                                  boolean replaceEpicFightPose,
+                                  @Nullable boolean[] replaceEpicFightAnchors,
+                                  @Nullable boolean[] suppressParallelDeltas,
+                                  @Nullable int[] heldItemAnchorJoints,
+                                  @Nullable OpenMatrix4f[] fullBodyBlendSource,
+                                  float fullBodyBlendWeight,
+                                  @Nullable OpenMatrix4f fullBodyPoseTransform,
+                                  @Nullable OpenMatrix4f[] authoredDeltas,
+                                  float translationScale) {
         if (armature == null || poses == null
                 || armature.getJointNumber() < HumanoidRig.EPIC_JOINT_COUNT
                 || poses.length < HumanoidRig.EPIC_JOINT_COUNT) {
+            twoHandCoupler.resetState();
             return null;
         }
         if (!prepareArmature(armature)) {
+            twoHandCoupler.resetState();
             return null;
         }
+        float endingWeight = validBlendSource(fullBodyBlendSource)
+                ? unitWeight(fullBodyBlendWeight) : 0.0F;
+        float rawRightGrip = rawEpicGripWeight(HumanoidRig.RIGHT_TOOL,
+                replaceEpicFightPose, replaceEpicFightAnchors, heldItemAnchorJoints);
+        float rawLeftGrip = rawEpicGripWeight(HumanoidRig.LEFT_TOOL,
+                replaceEpicFightPose, replaceEpicFightAnchors, heldItemAnchorJoints);
+        rightEpicGripWeight = rawRightGrip * (1.0F - endingWeight);
+        leftEpicGripWeight = rawLeftGrip * (1.0F - endingWeight);
+        boolean allowTwoHandCoupling = !replaceEpicFightPose
+                && rawRightGrip >= 1.0F && rawLeftGrip >= 1.0F
+                && !usesAuthoredHandBranch();
         // Mesh.draw normally receives Armature#getPoseMatrices() directly, but copied pose
         // arrays are valid too. Custom props depend on the model-specific Tool skin, so do
         // not silently demote an otherwise valid pose array to the generic Hand anchor.
         OpenMatrix4f[] retargetedAnchors = retargeter.retarget(armature, poses);
-        OpenMatrix4f[] complete = compose(poses, toOrigin, layout, output, parallelDeltas, wholeModelDeltas,
+        retargetedAnchors = twoHandCoupler.apply(
+                armature, poses, toOrigin, referenceBindOrigins, retargetedAnchors,
+                allowTwoHandCoupling, 1.0F - endingWeight, translationScale);
+        return compose(poses, toOrigin, layout, output, parallelDeltas, wholeModelDeltas,
                 heldItemDeltas, retargetedAnchors, replaceEpicFightPose,
                 replaceEpicFightAnchors, suppressParallelDeltas,
                 heldItemAnchorJoints, fullBodyBlendSource, fullBodyBlendWeight,
                 fullBodyPoseTransform, blendScratch, authoredDeltas, authoredScratch);
-        float endingWeight = validBlendSource(fullBodyBlendSource)
-                ? unitWeight(fullBodyBlendWeight) : 0.0F;
-        rightEpicGripWeight = rawEpicGripWeight(HumanoidRig.RIGHT_TOOL,
-                replaceEpicFightPose, replaceEpicFightAnchors, heldItemAnchorJoints)
-                * (1.0F - endingWeight);
-        leftEpicGripWeight = rawEpicGripWeight(HumanoidRig.LEFT_TOOL,
-                replaceEpicFightPose, replaceEpicFightAnchors, heldItemAnchorJoints)
-                * (1.0F - endingWeight);
-        return complete;
+    }
+
+    private boolean usesAuthoredHandBranch() {
+        AuxiliaryBoneLayout.Entry right = layout.attachmentEntry(HumanoidRig.RIGHT_TOOL);
+        AuxiliaryBoneLayout.Entry left = layout.attachmentEntry(HumanoidRig.LEFT_TOOL);
+        return right != null && layout.rigBindings().usesAuthoredPose(right.bone())
+                || left != null && layout.rigBindings().usesAuthoredPose(left.bone());
+    }
+
+    public float twoHandCouplingWeight() {
+        return twoHandCoupler.couplingWeight();
     }
 
     private float rawEpicGripWeight(int tool, boolean fullBody,
@@ -246,6 +288,18 @@ public final class AuxiliaryPoseMatrices {
             @Nullable Vector3f rightFist, @Nullable Vector3f leftFist,
             @Nullable OpenMatrix4f rightAuthoredItemPose,
             @Nullable OpenMatrix4f leftAuthoredItemPose, float translationScale) {
+        return heldItemAttachmentPoses(armature, originalPoses, rightFist, leftFist,
+                rightAuthoredItemPose, leftAuthoredItemPose, translationScale,
+                twoHandCoupler.couplingWeight());
+    }
+
+    @Nullable
+    public OpenMatrix4f[] heldItemAttachmentPoses(
+            @Nullable Armature armature, @Nullable OpenMatrix4f[] originalPoses,
+            @Nullable Vector3f rightFist, @Nullable Vector3f leftFist,
+            @Nullable OpenMatrix4f rightAuthoredItemPose,
+            @Nullable OpenMatrix4f leftAuthoredItemPose,
+            float translationScale, float couplingWeight) {
         if (armature == null || originalPoses == null
                 || originalPoses.length < HumanoidRig.EPIC_JOINT_COUNT
                 || !prepareArmature(armature)) {
@@ -260,21 +314,41 @@ public final class AuxiliaryPoseMatrices {
         }
         float safeScale = Float.isFinite(translationScale)
                 && translationScale > 1.0E-7F ? translationScale : 1.0F;
+        boolean rightFromFist = false;
+        boolean leftFromFist = false;
         for (int tool : new int[]{HumanoidRig.RIGHT_TOOL, HumanoidRig.LEFT_TOOL}) {
             OpenMatrix4f authored = tool == HumanoidRig.RIGHT_TOOL
                     ? rightAuthoredItemPose : leftAuthoredItemPose;
-            OpenMatrix4f corrected = authored != null && finite(authored) ? authored
+            boolean hasAuthored = authored != null && finite(authored);
+            OpenMatrix4f corrected = hasAuthored ? authored
                     : heldItemPose(armature, originalPoses, tool,
                     tool == HumanoidRig.RIGHT_TOOL ? rightFist : leftFist);
             // heldItemPose reuses one scratch matrix for both hands. Copy it before
             // resolving the other hand, and never mutate a published locator.
             if (corrected != null) {
                 result[tool].load(corrected);
+                if (!hasAuthored) {
+                    if (tool == HumanoidRig.RIGHT_TOOL) {
+                        rightFromFist = true;
+                    } else {
+                        leftFromFist = true;
+                    }
+                }
             }
             result[tool].m30 *= safeScale;
             result[tool].m31 *= safeScale;
             result[tool].m32 *= safeScale;
             if (!finite(result[tool])) {
+                return null;
+            }
+        }
+        if (rightFromFist && leftFromFist
+                && unitWeight(couplingWeight) > 1.0E-5F
+                && twoHandCoupler.isCanonicalHumanoidArmature(armature, referenceBindOrigins)) {
+            twoHandCoupler.coupleToolTranslations(originalPoses,
+                    result[HumanoidRig.RIGHT_TOOL], result[HumanoidRig.LEFT_TOOL],
+                    null, couplingWeight);
+            if (!finite(result[HumanoidRig.LEFT_TOOL])) {
                 return null;
             }
         }
@@ -400,6 +474,9 @@ public final class AuxiliaryPoseMatrices {
                 layout.horizontalScale());
         attachmentModelScaleInverse.scaling(1.0F / layout.horizontalScale(),
                 1.0F / layout.verticalScale(), 1.0F / layout.horizontalScale());
+        attachmentDisplayedFrameRotation.identity();
+        boolean rightToolFromGrip = false;
+        boolean leftToolFromGrip = false;
         for (int joint = 0; joint < originalPoses.length; joint++) {
             OpenMatrix4f original = originalPoses[joint];
             if (original == null || !finite(original)) {
@@ -425,6 +502,11 @@ public final class AuxiliaryPoseMatrices {
                     destination.m30 *= safeTranslationScale;
                     destination.m31 *= safeTranslationScale;
                     destination.m32 *= safeTranslationScale;
+                    if (joint == HumanoidRig.RIGHT_TOOL) {
+                        rightToolFromGrip = true;
+                    } else {
+                        leftToolFromGrip = true;
+                    }
                 }
                 continue;
             }
@@ -475,6 +557,16 @@ public final class AuxiliaryPoseMatrices {
             attachmentResultFrame.m32(attachmentPoint.z * safeTranslationScale);
             store(destination, attachmentResultFrame);
         }
+        if (complete == output && rightToolFromGrip && leftToolFromGrip
+                && rightEpicGripWeight >= 1.0F - 1.0E-5F
+                && leftEpicGripWeight >= 1.0F - 1.0E-5F
+                && twoHandCoupler.couplingWeight() > 1.0E-5F) {
+            twoHandCoupler.coupleToolTranslations(originalPoses,
+                    attachmentOutput[HumanoidRig.RIGHT_TOOL],
+                    attachmentOutput[HumanoidRig.LEFT_TOOL],
+                    attachmentDisplayedFrameRotation,
+                    twoHandCoupler.couplingWeight());
+        }
         return attachmentOutput;
     }
 
@@ -511,6 +603,12 @@ public final class AuxiliaryPoseMatrices {
         if (!toolRotation(attachmentSourceFrame, attachmentHandRotation)) {
             return grip;
         }
+        if (complete == output && twoHandCoupler.couplingWeight() > 0.0F) {
+            // Left-multiplication by a proper IK reach rotation commutes with polar
+            // extraction on (handSkin * S), even for non-uniform model scales.
+            // Discounting it here keeps the blade and scabbard on Epic Fight's axis.
+            attachmentHandRotation.premul(twoHandCoupler.ikHandRotation(joint)).normalize();
+        }
         int handPoseIndex = layout.toolAnchorPoseIndex(joint);
         attachmentSourceFrame.set(load(authoredItemScratch, complete[handPoseIndex]))
                 .mul(attachmentModelScale);
@@ -519,6 +617,9 @@ public final class AuxiliaryPoseMatrices {
         }
         attachmentHandToDisplayedRotation.set(attachmentHandRotation).conjugate()
                 .premul(attachmentSourceTransform.rotation).normalize();
+        if (joint == HumanoidRig.RIGHT_TOOL) {
+            attachmentDisplayedFrameRotation.set(attachmentHandToDisplayedRotation);
+        }
         attachmentGripOffset.set(grip.m30 - fist.x(), grip.m31 - fist.y(),
                 grip.m32 - fist.z());
         attachmentHandToDisplayedRotation.transform(attachmentGripOffset);
@@ -658,6 +759,9 @@ public final class AuxiliaryPoseMatrices {
             float weight = unitWeight(sourceWeight);
             rightEpicGripWeight = lerp(rightEpicGripWeight, sourceRightGrip, weight);
             leftEpicGripWeight = lerp(leftEpicGripWeight, sourceLeftGrip, weight);
+            if (destination == output) {
+                twoHandCoupler.blendTowardUnowned(weight);
+            }
         }
     }
 
