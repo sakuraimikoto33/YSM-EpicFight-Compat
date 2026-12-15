@@ -2,113 +2,137 @@
 
 [日本語](README.ja.md)
 
-Use the player model selected in official Yes Steve Model with Epic Fight combat animations. Outside Epic Fight's combat renderer, official YSM handles normal player rendering.
+Renders the player model selected in official **Yes Steve Model (YSM)** through **Epic Fight**'s combat animation system. Outside Epic Fight's combat renderer, official YSM retains ownership of normal player rendering.
+
+## Contents
+
+- [Version branches](#version-branches)
+- [Features](#features)
+- [Installation and multiplayer](#installation-and-multiplayer)
+- [Optional integrations](#optional-integrations)
+- [Configuration](#configuration)
+- [Model, equipment, and format notes](#model-equipment-and-format-notes)
+- [Building](#building)
+- [Documentation](#documentation)
+- [Shared asset policy](#shared-asset-policy)
+- [Credits](#credits)
+- [License](#license)
 
 ## Version branches
 
-| Minecraft | Loader | Status | Branch |
-| --- | --- | --- | --- |
-| 1.20.1 | Forge | Implemented | `mc/1.20.1` |
-| 1.21.1 | NeoForge | Implemented | `mc/1.21.1` |
+| Minecraft | Loader | Java | Status | Branch |
+| --- | --- | --- | --- | --- |
+| 1.20.1 | Forge 47.4.10+ | 17 | Implemented | `mc/1.20.1` |
+| 1.21.1 | NeoForge 21.1.235+ | 21 | Implemented | `mc/1.21.1` |
 
-The `main` branch contains the shared README sections, implementation documentation, maintenance policy, licensing, and reusable project assets. Buildable mod sources are maintained on the matching `mc/<minecraft-version>` branch.
-
-Select the appropriate version branch before building the mod. Each `mc/*` branch maintains its own requirements.
+The `main` branch maintains project-wide documentation, maintenance policies, licensing, and reusable project assets. Buildable mod sources and exact dependency ranges are maintained on each `mc/<minecraft-version>` branch—switch to the matching branch before building or checking target-specific requirements.
 
 ## Features
 
-- Yes Steve Model (YSM) player models in Epic Fight's first- and third-person combat rendering.
-- Folder models and supported `.ysm` packages, including encrypted packages.
-- Model-authored movement, secondary motion, item switches, controllers, sounds, and particles.
-- Custom weapons, bow actions, projectiles, fishing hooks, and vehicles.
-- Multiplayer synchronization of selected models, textures, and cosmetic animation state.
-- Optional integrations with Touhou Little Maid + EpicFight：TouhouLittleMaid, ParCool!, Epic ParCool, SWEM, and Oculus / Iris Shaders, where available for the target Minecraft version and loader.
+- **Combat model rendering**: Displays official YSM player models in Epic Fight's first- and third-person combat rendering, falling back cleanly to Epic Fight's default mesh if a model cannot be converted.
+- **Model formats**: Loads manifest folders (`ysm.json`), legacy flat folders (`main.json` + `arm.json` + PNG textures), and `.ysm` V2/V3 packages (including encrypted packages).
+- **Animations, Molang, and effects**: Evaluates model-authored locomotion, secondary physics (`ysm.first_order`, `ysm.second_order`, `ysm.perlin_noise`), item-switch poses, Bedrock animation controllers, Molang scripts/functions, roulette/extra animations, sounds, and particles (including 1.20.1 legacy particle command syntax on 1.21.1).
+- **Weapons, two-handed grips, and sub-entities**: Supports model-authored custom weapons, bows, projectiles, fishing hooks, and vehicles, plus analytical two-bone arm IK coupling that keeps two-handed weapons and sheathed blades (such as katanas, tachi, and battojutsu/iaido stances) aligned on YSM shoulder proportions.
+- **Third-party renderer coexistence**: Works alongside cosmetic equipment renderers (such as Armourer's Workshop) that wrap Epic Fight's mesh draw calls or collapse occluded limb poses in first and third person.
+- **Multiplayer synchronization**: Synchronizes selected models, textures, session configuration variables, script sync events (`ysm.sync`), weapon swing sound overrides, shield-block cooldowns, and owner-resolved cosmetic display policies, with bounded server-to-client model streaming and integrity-checked disk caches.
+- **Optional mod integrations**: Integrates with Configured, Touhou Little Maid + EpicFight：TouhouLittleMaid (1.20.1), ParCool!, \[Official\] Epic ParCool, SWEM, and Oculus (1.20.1) / Iris Shaders (1.21.1).
+
+## Installation and multiplayer
+
+- **Required mods (both client and server)**: Official **Yes Steve Model** (`2.6.0+`), **Epic Fight** (`20.14.17+` on 1.20.1 Forge; `21.17.3.1+` below `21.18` on 1.21.1 NeoForge), and **[YSM Mapping API](https://github.com/sakuraimikoto33/YSM-Mapping-API)** (`0.1.8+` for the matching Minecraft version).
+- **Dedicated server model delivery**: When a client does not have another player's (or supported maid's) selected model locally, the dedicated server streams a compressed, validated model bundle from its `config/yes_steve_model/` catalogs (`builtin`, `built`, `custom`, `auth`). Original `.ysm` archives and model-local audio bytes are never transmitted by this mod.
+- **First-launch compatibility notice**: Official YSM registers a startup mod-loading warning when Epic Fight is present. On your **first launch**, this mod intentionally leaves that warning visible once so upstream's notice is acknowledged, sets `epicFightCompatibilityWarningShown = true`, and suppresses only that specific warning on subsequent launches.
 
 ## Optional integrations
 
-These mods are not required for player-model compatibility. Install each integration's own dependencies as well.
+These mods are optional for player-model compatibility. Install each integration's own required libraries when using it.
 
-| Mod | Integration |
-| --- | --- |
-| [Configured](https://www.curseforge.com/minecraft/mc-mods/configured) | Provides an in-game settings screen; optional version 2.2.3+ for 1.20.1 Forge or 2.6.3+ for 1.21.1 NeoForge. |
-| [Touhou Little Maid](https://www.curseforge.com/minecraft/mc-mods/touhou-little-maid) + [EpicFight：TouhouLittleMaid](https://modrinth.com/mod/epicfight_touhoulittlemaid) | Lets maids use YSM models while performing the Epic Fight task. |
-| [ParCool! ~ Minecraft Parkour ~](https://www.curseforge.com/minecraft/mc-mods/parcool) | Uses the YSM model's matching animations during parkour. |
-| [\[Official\] Epic ParCool](https://www.curseforge.com/minecraft/mc-mods/official-epic-fight-x-parcool) | Keeps Epic ParCool's own animations for Chain movement and Wall movement. Other supported actions can use YSM animations. |
-| [Star Worm Equestrian (Upgrading Horses)](https://www.curseforge.com/minecraft/mc-mods/swem) (SWEM) | Uses YSM riding animations when riding a SWEM horse. The horse's appearance and movement are unchanged. |
-| [Oculus](https://www.curseforge.com/minecraft/mc-mods/oculus) / [Iris Shaders](https://www.irisshaders.dev/) | Oculus on 1.20.1 Forge and Iris on 1.21.1 NeoForge use the same PBR bridge to expose the YSM model's surface-detail and shine textures to compatible shaders. |
+| Mod | Target | Integration behavior |
+| --- | --- | --- |
+| [Configured](https://www.curseforge.com/minecraft/mc-mods/configured) | Both | Client-only in-game configuration UI with an animation rate slider and per-model exclusion editors. |
+| [Touhou Little Maid](https://www.curseforge.com/minecraft/mc-mods/touhou-little-maid) (`1.5.x`) + [EpicFight：TouhouLittleMaid](https://modrinth.com/mod/epicfight_touhoulittlemaid) (`1.1.x–1.3.x`) | 1.20.1 Forge | Renders maids with their selected YSM models during the Epic Fight task, including synchronized owner display policies and maid roulette audio. |
+| [ParCool! ~ Minecraft Parkour ~](https://www.curseforge.com/minecraft/mc-mods/parcool) | Both | Plays matching `parcool:*` clips from the selected YSM model during supported parkour actions. |
+| [\[Official\] Epic ParCool](https://www.curseforge.com/minecraft/mc-mods/official-epic-fight-x-parcool) | Both | Preserves Epic ParCool's own Chain movement and Wall movement animations, and stows held items / hides YSM replacement props when Epic ParCool's `fast_run` stows weapons on the back. |
+| [Star Worm Equestrian (Upgrading Horses)](https://www.curseforge.com/minecraft/mc-mods/swem) (SWEM) | Both | Plays matching `swem:*` rider clips from the YSM model while riding a SWEM horse; horse rendering and mechanics are unchanged. |
+| [Oculus](https://www.curseforge.com/minecraft/mc-mods/oculus) / [Iris Shaders](https://www.irisshaders.dev/) | Oculus (1.20.1)<br>Iris (1.21.1) | Exposes LabPBR normal/specular companion textures on fallback and server-streamed combat textures. On 1.21.1 Iris, also recovers combat PBR when resource reloads invalidate official YSM's PBR companions. |
 
-EpicFight：TouhouLittleMaid has no 1.21.1 release. Its adapter code is retained for a future port and stays inactive without the required mods; this does not establish compatibility with a future release.
-
-ParCool and SWEM integration changes only the player's appearance and requires matching animations in the YSM model. Movement and combat mechanics are unchanged; attacks, guarding, and hit reactions use Epic Fight's animations.
+- **1.21.1 maid status**: EpicFight：TouhouLittleMaid has no 1.21.1 release. Its adapter source is retained on `mc/1.21.1` for a future port and stays inactive without both mods installed; this does not establish compatibility with an unreleased port.
+- **Cosmetic-only parkour and riding**: ParCool and SWEM integrations affect only the player's visual pose when matching clips exist in the YSM model. Hitboxes, movement, and combat mechanics are unchanged, and Epic Fight attacks, guarding, and hit reactions always take priority.
 
 ## Configuration
 
-Settings are stored below `config/ysm_epicfight_compat/`:
+Configuration files are stored under `config/ysm_epicfight_compat/`:
 
-| File | Contents |
+| File | Scope |
 | --- | --- |
-| `ysm_epicfight_compat-client.toml` | Client display, animation, model, exclusion, and client-cache settings. The `[common.*]` tables below are also in this client file. |
-| `ysm_epicfight_compat-common.toml` | Global cache settings for integrated and dedicated servers, under `[server.cache]`. This is not a per-world `serverconfig` file. |
+| `ysm_epicfight_compat-client.toml` | Client display, evaluation rate, animation toggles, model replacement toggles, per-model exclusions, and client caches (`[client]`, `[client.cache]`, and all `[common.*]` tables). |
+| `ysm_epicfight_compat-common.toml` | Global server transfer-cache settings (`[server.cache]`) for integrated and dedicated servers (not a per-world `serverconfig` file). |
 
-Use Configured's screen or edit the TOML files. Saved/reloaded settings take effect without restarting the game. Model-owner preferences and exclusion lists stay on that owner's client; multiplayer sends resolved display/pose decisions rather than the rule lists.
+Edit settings through Configured or directly in TOML; saved or reloaded changes apply immediately without restarting the game. Owner preferences and exclusion lists remain private to the owner's client—multiplayer synchronizes only the resolved display/pose decisions for the current state.
 
 ### Client display and evaluation — `[client]`
 
-| Key | Default | Effect / allowed values |
-| --- | --- | --- |
-| `suppressBattleModeOverlay` | `true` | Hides official YSM's top-left player overlay during Epic Fight battle mode. |
-| `animationEvaluationRateLimitHz` | `60` | Target maximum model animation, script, and controller evaluations per second: integer `30–240`, or `0` for Unlimited. State changes can trigger earlier evaluations. |
+| Key | Default | Allowed values | Description |
+| --- | --- | --- | --- |
+| `suppressBattleModeOverlay` | `true` | `true` / `false` | Hides official YSM's top-left paper-doll overlay while Epic Fight battle mode is active. |
+| `animationEvaluationRateLimitHz` | `60` | `30–240` or `0` (Unlimited) | Target maximum YSM animation, Molang script, and controller evaluations per second per model context. State changes can trigger earlier updates. |
+| `epicFightCompatibilityWarningShown` | `false` | `true` / `false` | Automatically managed flag recording whether official YSM's startup Epic Fight notice has been shown once. Modpacks may pre-set `true` to skip the first-launch notice. |
 
-The evaluation-rate setting does not cap rendering FPS or game ticks, and does not change animation playback speed. Lower values reduce model-update smoothness and can make script/controller output less frequent. Unlimited disables this setting's restriction; distance-based scheduling of eligible remote models still applies.
-
-Configured's slider runs from **30 Hz through 240 Hz to Unlimited at the right end**. Unlimited is saved as `0`; resetting the setting selects `60`.
+- `animationEvaluationRateLimitHz` does **not** cap rendering FPS, cap game ticks, or alter animation playback speed; frames between evaluations reuse the latest YSM output composed against live Epic Fight combat joints.
+- In Configured, the slider runs from **30 Hz through 240 Hz**, with **Unlimited (`0`) at the far right** (arrow keys step by `1 Hz`). Resetting restores `60`. Distance-based scheduling for eligible remote models (`16` / `32` / `64` blocks) still applies when set to `0`.
 
 ### Animation behavior — `[common.animations]`
 
-| Key | Default | Effect |
+| Key | Default | Description |
 | --- | --- | --- |
-| `useYsmHeldItemSwitchAnimations` | `true` | Plays available YSM item-switch poses for ordinary items rendered by Epic Fight. Model-authored replacement items instead follow the held-item model setting. |
-| `useYsmMovementAnimations` | `true` | Uses available YSM full-body locomotion animations. Epic Fight combat actions take priority. |
-| `useNaturalLadderAnimations` | `true` | Uses both arms when YSM owns a dedicated ladder animation with arm motion. Ordinary items are stowed and YSM replacement items are hidden. Requires movement to be enabled and not excluded; applies to players. |
-| `useYsmParCoolAnimations` | `true` | Enables supported YSM ParCool action animations. Independent of ordinary movement settings. |
-| `useYsmSwemAnimations` | `true` | Enables supported YSM SWEM rider animations. Independent of ordinary movement and vehicle-model settings. |
+| `useYsmHeldItemSwitchAnimations` | `true` | Plays YSM draw/switch poses when switching ordinary items rendered by Epic Fight. Model-authored replacement items follow `useYsmHeldItemModels` instead. |
+| `useYsmMovementAnimations` | `true` | Uses YSM full-body locomotion animations when Epic Fight combat actions do not own the pose. |
+| `useNaturalLadderAnimations` | `true` | Uses both arms to climb when a YSM dedicated ladder clip animates the arms, stowing ordinary items and hiding YSM replacement props. Requires `useYsmMovementAnimations` to be active and ladder states not excluded; applies to players. |
+| `useYsmParCoolAnimations` | `true` | Enables supported `parcool:*` animations in battle mode (independent of ordinary movement settings). |
+| `useYsmSwemAnimations` | `true` | Enables supported `swem:*` rider animations in battle mode (independent of ordinary movement and vehicle settings). |
 
-ParCool/SWEM settings and their exclusion editors are available only with the corresponding mod installed. Existing saved values are retained when that mod is absent; missing optional entries are not generated.
+ParCool and SWEM options (and their Configured editors) appear only when the corresponding mod is installed. Saved values in TOML are preserved—even across Configured's global Reset—when those mods are absent.
 
 ### Model replacements — `[common.models]`
 
-| Key | Default | Effect |
+| Key | Default | Description |
 | --- | --- | --- |
-| `useYsmHeldItemModels` | `true` | Uses available model-authored weapons and tools, including their replacement animations. Items without a replacement remain rendered by Epic Fight. |
-| `useYsmProjectileModels` | `true` | Uses available model-authored projectiles when a corresponding YSM held-item replacement does not control them. |
-| `useYsmVehicleModels` | `true` | Uses available model-authored vehicles and their matching riding poses. Disabling it also returns that mounted-pose path to Epic Fight. |
+| `useYsmHeldItemModels` | `true` | Uses model-authored custom weapons/tools and their hold/use/swing animations. Items without a model replacement remain rendered by Epic Fight. |
+| `useYsmProjectileModels` | `true` | Uses model-authored projectile geometry when not governed by a held-item replacement. |
+| `useYsmVehicleModels` | `true` | Uses model-authored vehicle geometry and matching YSM riding poses. Disabling this also returns vehicle riding poses and passenger offsets to Epic Fight. |
 
-Fishing hooks follow the fishing rod's held-item policy. Bow/trident projectiles follow that policy when the model defines the corresponding held-item replacement; otherwise they use the projectile setting. Crossbow projectiles use the projectile setting.
+- **Sub-entity policy routing**: Fishing hooks always follow the fishing rod's held-item policy. Bow and trident projectiles follow the held-item policy when the model defines a steady held replacement for that weapon; otherwise (and for all crossbow projectiles) they follow `useYsmProjectileModels`.
 
-### Model-specific exclusions
+### Model-specific exclusions — `[common.*.exclusions.*]`
 
-All seven tables default to empty. Each maps a **selected YSM model ID** to a list of values that disable the corresponding enabled feature. An exclusion never enables a feature whose main setting is off.
+All seven exclusion tables default to empty (`{}`). Each entry maps a **quoted YSM model ID** to selectors that disable an otherwise enabled feature for that model (exclusions never enable a feature whose main toggle is `false`).
 
-| Table in the client file | Values for each model |
-| --- | --- |
-| `common.models.exclusions.heldItemModelExclusions` | Item IDs or `#item_tags`. |
-| `common.models.exclusions.projectileModelExclusions` | Entity-type IDs or `#entity_type_tags`. |
-| `common.models.exclusions.vehicleModelExclusions` | Entity-type IDs or `#entity_type_tags`. |
-| `common.animations.exclusions.heldItemSwitchAnimationExclusions` | Item IDs or `#item_tags`; `minecraft:air` targets switching to an empty hand. |
-| `common.animations.exclusions.movementAnimationExclusions` | Movement state names listed below. |
-| `common.animations.exclusions.parcoolAnimationExclusions` | Short ParCool action names listed below. |
-| `common.animations.exclusions.swemAnimationExclusions` | Short SWEM rider-animation names listed below. |
+| Table in `ysm_epicfight_compat-client.toml` | Accepted values per model | Max selectors / model |
+| --- | --- | --- |
+| `common.models.exclusions.heldItemModelExclusions` | Item IDs or `#item_tags` | `256` |
+| `common.models.exclusions.projectileModelExclusions` | Entity-type IDs or `#entity_type_tags` | `256` |
+| `common.models.exclusions.vehicleModelExclusions` | Entity-type IDs or `#entity_type_tags` | `256` |
+| `common.animations.exclusions.heldItemSwitchAnimationExclusions` | Item IDs or `#item_tags` (`minecraft:air` = switching to empty hand) | `256` |
+| `common.animations.exclusions.movementAnimationExclusions` | Movement state names listed below | `14` |
+| `common.animations.exclusions.parcoolAnimationExclusions` | Short ParCool action names listed below (no `parcool:` prefix) | `37` |
+| `common.animations.exclusions.swemAnimationExclusions` | Short SWEM rider names listed below (no `swem:` prefix) | `11` |
 
-Quote each model ID so slashes and dots remain part of the key. Model IDs are matched after trimming whitespace and normalizing case; wildcard model IDs are not supported. Each table accepts up to 256 models. Item/entity tables accept up to 256 selectors per model; model IDs and these selectors are limited to 256 characters each.
+#### Rules and validation
 
-Example (replace `example/model` with your selected model's ID):
+- **Quoting & normalization**: Always quote model IDs (e.g., `"example/model"`) so `/` and `.` are not parsed as nested TOML keys. Model IDs are trimmed and matched case-insensitively (`Locale.ROOT`), up to `256` models per table and `256` characters per ID/selector. Wildcards (`*`) are not supported.
+- **Namespaces & tags**: Item and entity IDs/tags without a namespace default to `minecraft:`. Use loader-appropriate item tags for your target—for example, `"#forge:tools/bows"` on **1.20.1 Forge** vs `"#c:tools/bow"` (or vanilla tags such as `"#minecraft:swords"`) on **1.21.1 NeoForge**.
+- **Whole-table validation**: If a hand-edited table contains an unknown movement/ParCool/SWEM name, an invalid selector, control characters, duplicate case-insensitive model keys, or exceeds its selector limit, that exclusion table falls back to empty until corrected.
+- **Configured UI tip**: Open Configured **while inside a world** so your currently selected YSM model is automatically added as an editable row (opening from the title screen shows only previously saved non-empty model rows). Empty rows are omitted on save.
+
+#### Example (`ysm_epicfight_compat-client.toml`)
 
 ```toml
 [common.models.exclusions.heldItemModelExclusions]
-"example/model" = ["minecraft:diamond_sword", "#forge:tools/bows"]
+# Use "#forge:tools/bows" on 1.20.1 Forge, or "#c:tools/bow" on 1.21.1 NeoForge
+"example/model" = ["minecraft:diamond_sword", "#minecraft:swords"]
 
 [common.models.exclusions.projectileModelExclusions]
-"example/model" = ["minecraft:arrow"]
+"example/model" = ["minecraft:arrow", "#minecraft:arrows"]
 
 [common.models.exclusions.vehicleModelExclusions]
 "example/model" = ["minecraft:boat"]
@@ -126,75 +150,60 @@ Example (replace `example/model` with your selected model's ID):
 "example/model" = ["gallop", "jump_lv2"]
 ```
 
-Movement values:
+#### Allowed state and action names
 
-```text
-walk, run, sneak_idle, sneak_move, jump, creative_flight, elytra_flight,
-swim, water_idle, crawl_idle, crawl_move, ladder_idle, ladder_up, ladder_down
-```
+- **Movement (`movementAnimationExclusions`)**:
+  ```text
+  walk, run, sneak_idle, sneak_move, jump, creative_flight, elytra_flight,
+  swim, water_idle, crawl_idle, crawl_move, ladder_idle, ladder_up, ladder_down
+  ```
+- **ParCool (`parcoolAnimationExclusions`)**:
+  ```text
+  backward_wall_jump, cat_leap, climb_up, cling_to_cliff,
+  cling_to_cliff_left, cling_to_cliff_right, dive_animation_host, dive_into_water,
+  dodge_front, dodge_back, dodge_left, dodge_right, fast_running, fast_swim,
+  flipping_front, flipping_back, horizontal_wall_run_right, horizontal_wall_run_left,
+  vertical_wall_run, jump_from_bar, hang, hang_vertical, kong_vault,
+  speed_vault_left, speed_vault_right, roll_front, roll_back, roll_left, roll_right,
+  sliding, tap, wall_jump_left, wall_jump_right, wall_slide_left, wall_slide_right,
+  jump_charging, charge_jump, ride_zipline
+  ```
+- **SWEM (`swemAnimationExclusions`)**:
+  ```text
+  idle, walk, trot, canter, canter_ext, gallop,
+  jump_lv1, jump_lv2, jump_lv3, jump_lv4, jump_lv5
+  ```
 
-ParCool values:
+### Caches — `[client.cache]` and `[server.cache]`
 
-```text
-backward_wall_jump, cat_leap, climb_up, cling_to_cliff,
-cling_to_cliff_left, cling_to_cliff_right, dive_animation_host, dive_into_water,
-dodge_front, dodge_back, dodge_left, dodge_right, fast_running, fast_swim,
-flipping_front, flipping_back, horizontal_wall_run_right, horizontal_wall_run_left,
-vertical_wall_run, jump_from_bar, hang, hang_vertical, kong_vault,
-speed_vault_left, speed_vault_right, roll_front, roll_back, roll_left, roll_right,
-sliding, tap, wall_jump_left, wall_jump_right, wall_slide_left, wall_slide_right,
-jump_charging, charge_jump, ride_zipline
-```
+| File & table | Key | Default | Range | Effect |
+| --- | --- | --- | --- | --- |
+| Client (`[client.cache]`) | `clientModelMemoryCacheTargetCount` | `64` | `8–512` | Soft target for converted models kept in RAM. Active and pending models are protected from eviction. |
+| Client (`[client.cache]`) | `clientModelDiskCacheMiB` | `64` | `0–4096` MiB | Disk cap for parsed local models (`cache/client`). `0` disables and clears it. |
+| Client (`[client.cache]`) | `remoteModelDiskCacheMiB` | `64` | `0–4096` MiB | Disk cap for server-streamed models (`cache/remote`). `0` disables and clears it. |
+| Common (`[server.cache]`) | `serverModelDiskCacheEnabled` | `true` | `true` / `false` | Persists encoded transfer bundles (`cache/server`). `false` bypasses disk I/O without deleting existing files while keeping the bounded in-memory cache active. |
+| Common (`[server.cache]`) | `serverModelDiskCacheMiB` | `256` | `0–4096` MiB | Disk cap for server transfer bundles. `0` disables persistence and clears entries during maintenance while `serverModelDiskCacheEnabled` is `true`. |
 
-SWEM values:
+Disk caches live under `config/ysm_epicfight_compat/cache/{client,remote,server}` as hashed, integrity-checked binary envelopes and are pruned lazily during cache access or maintenance.
 
-```text
-idle, walk, trot, canter, canter_ext, gallop,
-jump_lv1, jump_lv2, jump_lv3, jump_lv4, jump_lv5
-```
+## Model, equipment, and format notes
 
-Movement and mod-animation lists accept only their listed names, not tags or wildcards. Use short names for ParCool/SWEM without `parcool:` or `swem:`; names from the other family are not accepted.
-
-Configured shows saved model entries and adds the currently selected model as an editable row. Empty rows are not saved. Select a model in YSM to make it available in these editors.
-
-### Client caches — `[client.cache]`
-
-| Key | Default | Effect / allowed values |
-| --- | --- | --- |
-| `clientModelMemoryCacheTargetCount` | `64` | Target number of converted models retained in memory, `8–512`. Selected and pending models are protected, so this is not a hard limit. |
-| `clientModelDiskCacheMiB` | `64` | Disk limit for parsed local models, `0–4096` MiB. `0` disables and clears this disk cache. |
-| `remoteModelDiskCacheMiB` | `64` | Disk limit for models received from servers, `0–4096` MiB. `0` disables and clears this disk cache. |
-
-### Server cache — `[server.cache]`
-
-These keys belong to `ysm_epicfight_compat-common.toml`.
-
-| Key | Default | Effect / allowed values |
-| --- | --- | --- |
-| `serverModelDiskCacheEnabled` | `true` | Persists generated model-transfer data. `false` bypasses the disk cache without deleting its files; the bounded in-memory transfer cache stays active. |
-| `serverModelDiskCacheMiB` | `256` | Disk limit for generated transfer data, `0–4096` MiB. `0` disables persistence and clears entries during cache maintenance while `serverModelDiskCacheEnabled` is `true`. |
-
-Disk caches use `config/ysm_epicfight_compat/cache/client`, `remote`, and `server`. Each size limit applies independently. Cleanup happens during cache access or cache maintenance, not necessarily when a setting is saved.
-
-### Automatically managed state — `[client]`
-
-`epicFightCompatibilityWarningShown` defaults to `false` and records whether the official YSM/Epic Fight warning has been displayed. It is an acknowledgement record, not a model or animation toggle, and normally needs no manual editing.
-
-## Model and equipment notes
-
-Features depend on the selected model's geometry and animations. Structurally recognized non-humanoid forms retain authored motion; this mod does not generate new combat animations for them.
-
-Converted player models hide armor and head equipment. Elytra require exactly one usable `ElytraLocator`. Ordinary held items can follow supported model-authored attachment points or be hidden by their visibility rules. If model conversion is unavailable, Epic Fight's default mesh and equipment remain the fallback.
+- **Catalog discovery & geometry scope**: Models are resolved from `config/yes_steve_model/{builtin,built,custom,auth}` (and `/ysm reload` or `/ysm model reload` refreshes cached combat conversions automatically after reload completion). Bedrock `1.12.0+` `minecraft:geometry` cube meshes, subpixel box UVs, `ysmGlow*` full-bright bones, `all_cutout`, and `render_layers_first` are supported; JSON `poly_mesh`, per-face `uv_rotation`, and legacy `1.8.0`/`1.10.0` schemas are not parsed.
+- **Armor, elytra, and held items**: Converted player meshes hide standard armor and head-equipment layers; elytra render only when the model provides a single unambiguous `ElytraLocator` bone. Ordinary held items follow displayed hands (or unambiguous form-specific `RightHandLocator`/`LeftHandLocator` bones up to `*8` on non-humanoid forms) and stow/align cleanly during coupled two-handed combat stances.
+- **Non-humanoid forms**: Structurally recognized non-humanoid roots and companion subtrees preserve their model-authored motion; this mod does not synthesize new combat animations for non-humanoid rigs.
+- **Session variables & UI input**: Ordinary configuration variables (`v.*`) set via YSM's extra-animation/config UI are synchronized for the current session, preserved when returning from the End, and reset upon player death or dimension change. Closing a GUI screen (such as YSM's roulette wheel) consumes the closing click so it does not trigger an unintended weapon swing.
 
 ## Building
 
-Select the matching Minecraft source branch first. Git and Java 17 for `mc/1.20.1` or Java 21 for `mc/1.21.1` are required. The branch's `gradle.properties` specifies its loader and dependency versions; the 1.21.1 NeoForge baseline follows YSM-Mapping-API.
+Switch to the target branch (`mc/1.20.1` with **Java 17**, or `mc/1.21.1` with **Java 21**) with **Git** available on `PATH`:
 
 ```powershell
 ./gradlew.bat build
 ```
 
-The distributable jar is written to `build/libs/ysm-epicfight-compat-<mc-version>-<mod-version>-all.jar`.
+- **Distributable artifact**: `build/libs/ysm-epicfight-compat-mc<mc-version>-<mod-version>-all.jar` (bundles `zstd-jni` via Jar-in-Jar; `YSM Mapping API` remains an external runtime dependency). On `mc/1.20.1`, always distribute the `-all.jar` rather than the unshaded slim `.jar`.
+- **YSM Mapping API resolution**: By default, `settings.gradle` queries `YSM-Mapping-API` Git tags to select the latest compatible release for the branch's Minecraft target. For offline builds, `--configuration-cache`, or local cross-repository development, pass an explicit local checkout with `-PysmMappingApiPath=<path-to-YSM-Mapping-API>`.
+- **Verification & benchmarks**: `./gradlew.bat check` runs unit tests and `verifyDistributions` bytecode/metadata audits; `./gradlew.bat animationBenchmark` runs the opt-in synthetic animation benchmark suite.
 
 ## Documentation
 
