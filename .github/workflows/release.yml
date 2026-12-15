@@ -267,7 +267,6 @@ jobs:
           MINECRAFT_VERSION: ${{ needs.decide.outputs.minecraft_version }}
           MOD_VERSION: ${{ needs.decide.outputs.mod_version }}
           HISTORY_URL: ${{ needs.decide.outputs.history_url }}
-          MAPPING_API_MINIMUM_VERSION: ${{ needs.decide.outputs.mapping_api_minimum_version }}
         run: |
           set -euo pipefail
 
@@ -282,8 +281,6 @@ jobs:
             --token-env CURSEFORGE_TOKEN \
             --jar "$jar" \
             --properties gradle.properties \
-            --build-gradle build.gradle \
             --changelog-url "$HISTORY_URL" \
-            --mapping-api-minimum-version "$MAPPING_API_MINIMUM_VERSION" \
             --github-output "$GITHUB_OUTPUT" \
             --github-step-summary "$GITHUB_STEP_SUMMARY"

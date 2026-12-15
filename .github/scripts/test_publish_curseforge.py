@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
 
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from publish_curseforge import (
     CurseForgePublishError,
     build_relations,
     encode_multipart_formdata,
     inspect_target_environment,
+    main,
     publish_to_curseforge,
+    render_curseforge_changelog,
     resolve_game_version_ids,
 )
 
@@ -38,65 +42,62 @@ SAMPLE_VERSIONS = [
 ]
 
 
-class TargetInspectionTest(unittest.TestCase):
+class TargetInspectionAndChangelogTest(unittest.TestCase):
     def test_forge_1_20_1_inspection(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            props = root / "gradle.properties"
+            props = Path(directory) / "gradle.properties"
             props.write_text(
                 "minecraft_version=1.20.1\n"
                 "forge_version=47.4.10\n"
-                "ysm_mapping_api_version_range=0.1.8\n"
                 "mod_version=1.1.0\n",
                 encoding="utf-8",
             )
-            build_gradle = root / "build.gradle"
-            build_gradle.write_text(
-                "java.toolchain.languageVersion = JavaLanguageVersion.of(17)\n",
-                encoding="utf-8",
-            )
 
-            target = inspect_target_environment(props, build_gradle)
+            target = inspect_target_environment(props)
             self.assertEqual("1.20.1", target.minecraft_version)
             self.assertEqual("Forge", target.loader)
-            self.assertEqual("Java 17", target.java_version)
             self.assertEqual("release", target.release_type)
-            self.assertEqual("0.1.8", target.mapping_api_minimum_version)
 
     def test_neoforge_1_21_1_prerelease_inspection(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            props = root / "gradle.properties"
+            props = Path(directory) / "gradle.properties"
             props.write_text(
                 "minecraft_version=1.21.1\n"
                 "neoforge_version=21.1.235\n"
-                "ysm_mapping_api_version_range=0.1.8\n"
                 "mod_version=1.2.0-beta.1\n",
                 encoding="utf-8",
             )
-            build_gradle = root / "build.gradle"
-            build_gradle.write_text(
-                "java.toolchain.languageVersion = JavaLanguageVersion.of(21)\n",
-                encoding="utf-8",
-            )
 
-            target = inspect_target_environment(props, build_gradle)
+            target = inspect_target_environment(props)
             self.assertEqual("1.21.1", target.minecraft_version)
             self.assertEqual("NeoForge", target.loader)
-            self.assertEqual("Java 21", target.java_version)
             self.assertEqual("beta", target.release_type)
+
+    def test_curseforge_changelog_contains_only_changelog_link(self) -> None:
+        url = (
+            "https://github.com/sakuraimikoto33/YSM-EpicFight-Compat/"
+            "compare/1.0.0-mc1.21.1...1.1.0-mc1.21.1"
+        )
+        rendered = render_curseforge_changelog(url)
+        self.assertEqual(f"[Full Changelog]({url})\n", rendered)
+        self.assertNotIn("Required dependency", rendered)
+        self.assertNotIn("YSM Mapping API", rendered)
 
 
 class GameVersionAndRelationsTest(unittest.TestCase):
-    def test_resolves_non_bukkit_version_ids(self) -> None:
+    def test_resolves_minecraft_loader_and_environment_without_java_versions(
+        self,
+    ) -> None:
         ids = resolve_game_version_ids(
             SAMPLE_VERSION_TYPES,
             SAMPLE_VERSIONS,
             minecraft_version="1.20.1",
             loader="Forge",
-            java_version="Java 17",
         )
-        self.assertEqual((9990, 7498, 8326, 9638, 9639), ids)
+        # Must NOT contain Java 17 (8326) or Bukkit 1.20.1 (99999)
+        self.assertEqual((9990, 7498, 9638, 9639), ids)
+        self.assertNotIn(8326, ids)
+        self.assertNotIn(11135, ids)
 
     def test_includes_only_required_dependencies(self) -> None:
         relations = build_relations()
@@ -124,7 +125,7 @@ class PublishFlowTest(unittest.TestCase):
             self.assertIn(b'filename="ysm-epicfight-compat-mc1.20.1-1.1.0-all.jar"', body)
             self.assertIn(b"PK\x03\x04dummyjar", body)
 
-    def test_publish_uploads_required_relations_only_and_retries_transient_503(
+    def test_publish_uploads_changelog_only_no_java_and_retries_transient_503(
         self,
     ) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -133,19 +134,14 @@ class PublishFlowTest(unittest.TestCase):
             props.write_text(
                 "minecraft_version=1.21.1\n"
                 "neoforge_version=21.1.235\n"
-                "ysm_mapping_api_version_range=0.1.8\n"
                 "mod_version=1.1.0\n",
-                encoding="utf-8",
-            )
-            build_gradle = root / "build.gradle"
-            build_gradle.write_text(
-                "java.toolchain.languageVersion = JavaLanguageVersion.of(21)\n",
                 encoding="utf-8",
             )
             jar = root / "ysm-epicfight-compat-mc1.21.1-1.1.0-all.jar"
             jar.write_bytes(b"PK\x03\x04jarcontent")
+            out = root / "github_output.txt"
+            summary = root / "summary.md"
 
-            target = inspect_target_environment(props, build_gradle)
             post_payloads: list[bytes] = []
 
             def fake_transport(
@@ -168,19 +164,50 @@ class PublishFlowTest(unittest.TestCase):
                     return 200, b'{"id": 10299999}'
                 raise AssertionError(f"Unexpected request: {method} {url}")
 
-            result = publish_to_curseforge(
-                api_url="https://minecraft.curseforge.com/api",
-                project_id=1682177,
-                token="secret-token",
-                jar_path=jar,
-                target=target,
-                changelog="## Required dependency\n",
-                transport=fake_transport,
-                sleep_fn=lambda _: None,
+            compare_url = (
+                "https://github.com/sakuraimikoto33/YSM-EpicFight-Compat/"
+                "compare/1.0.0-mc1.21.1...1.1.0-mc1.21.1"
             )
+            with (
+                patch.dict(os.environ, {"CURSEFORGE_TOKEN": "secret-token"}),
+                patch("publish_curseforge.default_http_transport", side_effect=fake_transport),
+                patch("publish_curseforge.time.sleep"),
+            ):
+                # Re-bind default transport via publish_to_curseforge wrapper patch
+                from publish_curseforge import publish_to_curseforge as real_pub
 
-            self.assertEqual(10299999, result.file_id)
+                def patched_pub(**kwargs):
+                    kwargs["transport"] = fake_transport
+                    kwargs["sleep_fn"] = lambda _: None
+                    return real_pub(**kwargs)
+
+                with patch("publish_curseforge.publish_to_curseforge", side_effect=patched_pub):
+                    code = main(
+                        [
+                            "--project-id",
+                            "1682177",
+                            "--jar",
+                            str(jar),
+                            "--properties",
+                            str(props),
+                            "--changelog-url",
+                            compare_url,
+                            "--github-output",
+                            str(out),
+                            "--github-step-summary",
+                            str(summary),
+                        ]
+                    )
+
+            self.assertEqual(0, code)
             self.assertEqual(2, len(post_payloads))
+            body_text = post_payloads[1].decode("utf-8", errors="replace")
+            self.assertIn(
+                f'"changelog": "[Full Changelog]({compare_url})\\n"', body_text
+            )
+            self.assertNotIn("Required dependency", body_text)
+            self.assertNotIn("11135", body_text)  # No Java 21 version ID
+            self.assertNotIn("Java", summary.read_text(encoding="utf-8"))
             self.assertIn(b'"slug": "epic-fight-mod"', post_payloads[1])
             self.assertIn(b'"slug": "ysm-mapping-api"', post_payloads[1])
             self.assertNotIn(b"optionalDependency", post_payloads[1])
@@ -192,18 +219,12 @@ class PublishFlowTest(unittest.TestCase):
             props.write_text(
                 "minecraft_version=1.20.1\n"
                 "forge_version=47.4.10\n"
-                "ysm_mapping_api_version_range=0.1.8\n"
                 "mod_version=1.1.0\n",
-                encoding="utf-8",
-            )
-            build_gradle = root / "build.gradle"
-            build_gradle.write_text(
-                "java.toolchain.languageVersion = JavaLanguageVersion.of(17)\n",
                 encoding="utf-8",
             )
             jar = root / "ysm-epicfight-compat-mc1.20.1-1.1.0-all.jar"
             jar.write_bytes(b"PK\x03\x04jarcontent")
-            target = inspect_target_environment(props, build_gradle)
+            target = inspect_target_environment(props)
 
             with self.assertRaisesRegex(CurseForgePublishError, "CURSEFORGE_TOKEN"):
                 publish_to_curseforge(
@@ -212,7 +233,7 @@ class PublishFlowTest(unittest.TestCase):
                     token="",
                     jar_path=jar,
                     target=target,
-                    changelog="notes",
+                    changelog="[Full Changelog](https://example.com)\n",
                 )
 
 

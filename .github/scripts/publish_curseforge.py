@@ -8,7 +8,6 @@ from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
-import re
 import sys
 import time
 from typing import Any, Callable, Iterable
@@ -16,7 +15,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 import uuid
 
-from release_version import SemVer, read_gradle_property, render_release_notes
+from release_version import MINECRAFT_VERSION_PATTERN, SemVer, read_gradle_property
 
 
 DEFAULT_CURSEFORGE_PROJECT_ID = 1682177
@@ -27,10 +26,6 @@ DEFAULT_CURSEFORGE_PROJECT_URL = (
 USER_AGENT = (
     "YSM-EpicFight-Compat-Release/1.0 "
     "(+https://github.com/sakuraimikoto33/YSM-EpicFight-Compat)"
-)
-
-JAVA_TOOLCHAIN_PATTERN = re.compile(
-    r"JavaLanguageVersion\.of\(\s*(?P<version>[1-9][0-9]*)\s*\)"
 )
 
 REQUIRED_CURSEFORGE_SLUGS: tuple[str, ...] = (
@@ -59,9 +54,7 @@ class TargetEnvironment:
     mod_version: str
     minecraft_version: str
     loader: str
-    java_version: str
     release_type: str
-    mapping_api_minimum_version: str
 
 
 @dataclass(frozen=True)
@@ -105,41 +98,30 @@ def detect_loader(properties_path: Path) -> str:
     )
 
 
-def detect_java_version(build_gradle_path: Path) -> str:
-    text = build_gradle_path.read_text(encoding="utf-8")
-    matches = JAVA_TOOLCHAIN_PATTERN.findall(text)
-    unique = sorted(set(matches))
-    if len(unique) != 1:
-        raise ValueError(
-            f"expected exactly one JavaLanguageVersion.of(<N>) in {build_gradle_path}"
-        )
-    return f"Java {unique[0]}"
-
-
-def inspect_target_environment(
-    properties_path: Path,
-    build_gradle_path: Path,
-    mapping_api_minimum_override: str | None = None,
-) -> TargetEnvironment:
+def inspect_target_environment(properties_path: Path) -> TargetEnvironment:
     mod_version = read_gradle_property(properties_path, "mod_version")
     minecraft_version = read_gradle_property(properties_path, "minecraft_version")
-    mapping_api_minimum = (
-        mapping_api_minimum_override
-        if mapping_api_minimum_override
-        else read_gradle_property(properties_path, "ysm_mapping_api_version_range")
-    )
+    if not MINECRAFT_VERSION_PATTERN.fullmatch(minecraft_version):
+        raise ValueError(f"invalid minecraft_version: {minecraft_version}")
     parsed_mod = SemVer.parse(mod_version)
-    SemVer.parse(mapping_api_minimum)
     loader = detect_loader(properties_path)
-    java_version = detect_java_version(build_gradle_path)
     return TargetEnvironment(
         mod_version=mod_version,
         minecraft_version=minecraft_version,
         loader=loader,
-        java_version=java_version,
         release_type=parsed_mod.curseforge_release_type,
-        mapping_api_minimum_version=mapping_api_minimum,
     )
+
+
+def render_curseforge_changelog(changelog_url: str) -> str:
+    normalized = changelog_url.strip()
+    if (
+        not normalized
+        or not normalized.startswith(("https://", "http://"))
+        or any(ch.isspace() for ch in normalized)
+    ):
+        raise ValueError(f"invalid changelog URL: {changelog_url}")
+    return f"[Full Changelog]({normalized})\n"
 
 
 def build_relations() -> list[dict[str, str]]:
@@ -155,13 +137,11 @@ def resolve_game_version_ids(
     *,
     minecraft_version: str,
     loader: str,
-    java_version: str,
     environments: tuple[str, ...] = ("Client", "Server"),
 ) -> tuple[int, ...]:
     type_ids_by_category: dict[str, set[int]] = {
         "minecraft": set(),
         "modloader": set(),
-        "java": set(),
         "environment": set(),
     }
     for entry in version_types:
@@ -175,6 +155,8 @@ def resolve_game_version_ids(
         for prefix in type_ids_by_category:
             if normalized_slug.startswith(prefix):
                 type_ids_by_category[prefix].add(type_id)
+
+    version_list = list(versions)
 
     def find_id(category: str, expected_name: str, *, required: bool = True) -> int | None:
         allowed_type_ids = type_ids_by_category[category]
@@ -202,16 +184,10 @@ def resolve_game_version_ids(
             return None
         return max(matches)
 
-    version_list = list(versions)
-    resolved: list[int] = []
     mc_id = find_id("minecraft", minecraft_version, required=True)
     loader_id = find_id("modloader", loader, required=True)
     assert mc_id is not None and loader_id is not None
-    resolved.extend([mc_id, loader_id])
-
-    java_id = find_id("java", java_version, required=False)
-    if java_id is not None:
-        resolved.append(java_id)
+    resolved: list[int] = [mc_id, loader_id]
 
     for env_name in environments:
         env_id = find_id("environment", env_name, required=False)
@@ -362,7 +338,6 @@ def publish_to_curseforge(
         versions,
         minecraft_version=target.minecraft_version,
         loader=target.loader,
-        java_version=target.java_version,
     )
 
     relations = build_relations()
@@ -426,7 +401,7 @@ def append_step_summary(
         summary.write("## CurseForge publication\n\n")
         summary.write(f"- File: `{result.file_name}`\n")
         summary.write(
-            f"- Target: Minecraft `{target.minecraft_version}` / `{target.loader}` / `{target.java_version}`\n"
+            f"- Target: Minecraft `{target.minecraft_version}` / `{target.loader}`\n"
         )
         summary.write(f"- Release channel: `{target.release_type}`\n")
         summary.write(f"- CurseForge file: [{result.file_id}]({file_url})\n\n")
@@ -444,12 +419,8 @@ def parse_args(arguments: Iterable[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--properties", type=Path, default=Path("gradle.properties")
     )
-    parser.add_argument(
-        "--build-gradle", type=Path, default=Path("build.gradle")
-    )
     parser.add_argument("--changelog-file", type=Path)
     parser.add_argument("--changelog-url")
-    parser.add_argument("--mapping-api-minimum-version")
     parser.add_argument("--github-output", type=Path)
     parser.add_argument("--github-step-summary", type=Path)
     return parser.parse_args(list(arguments) if arguments is not None else None)
@@ -458,19 +429,11 @@ def parse_args(arguments: Iterable[str] | None = None) -> argparse.Namespace:
 def main(arguments: Iterable[str] | None = None) -> int:
     args = parse_args(arguments)
     try:
-        target = inspect_target_environment(
-            args.properties,
-            args.build_gradle,
-            mapping_api_minimum_override=args.mapping_api_minimum_version,
-        )
+        target = inspect_target_environment(args.properties)
         if args.changelog_file is not None:
             changelog = args.changelog_file.read_text(encoding="utf-8")
         elif args.changelog_url:
-            changelog = render_release_notes(
-                args.changelog_url,
-                target.mapping_api_minimum_version,
-                target.minecraft_version,
-            )
+            changelog = render_curseforge_changelog(args.changelog_url)
         else:
             raise ValueError(
                 "either --changelog-file or --changelog-url must be provided"
