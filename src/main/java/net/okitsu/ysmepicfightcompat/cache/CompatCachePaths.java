@@ -4,7 +4,7 @@ import net.neoforged.fml.loading.FMLPaths;
 
 import java.nio.file.Path;
 
-/** Resolves the three compatibility-owned disk cache roots. */
+/** Resolves the compatibility-owned disk cache roots and source digest index. */
 public final class CompatCachePaths {
     private CompatCachePaths() {
     }
@@ -19,6 +19,10 @@ public final class CompatCachePaths {
 
     public static Path server() {
         return root().resolve("server");
+    }
+
+    public static Path sourceIndex() {
+        return root().resolve("source-digests.v1");
     }
 
     private static Path root() {

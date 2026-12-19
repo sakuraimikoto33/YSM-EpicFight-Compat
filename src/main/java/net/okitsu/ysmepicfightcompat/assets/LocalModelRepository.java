@@ -10,6 +10,7 @@ import net.okitsu.ysmepicfightcompat.animation.BedrockAnimationParser;
 import net.okitsu.ysmepicfightcompat.assets.binary.V3BinaryPackageParser;
 import net.okitsu.ysmepicfightcompat.assets.binary.V2PackageDecoder;
 import net.okitsu.ysmepicfightcompat.assets.binary.V3PackageDecoder;
+import net.okitsu.ysmepicfightcompat.cache.ModelDiskCache;
 import net.okitsu.ysmepicfightcompat.geometry.BedrockGeometryParser;
 
 import java.io.IOException;
@@ -46,14 +47,21 @@ public final class LocalModelRepository {
     private static final long MAX_ARCHIVE = 256L * 1024 * 1024;
     private static final int MAX_LEGACY_FILES = 4_096;
 
+    public record LoadedModel(ModelBundle model, byte[] sourceDigest) {
+    }
+
     private LocalModelRepository() {
+    }
+
+    public static Path defaultRoot() {
+        return DEFAULT_ROOT;
     }
 
     public static ModelBundle load(String modelId) {
         return load(DEFAULT_ROOT, modelId);
     }
 
-    static ModelBundle load(Path ysmRoot, String modelId) {
+    public static ModelBundle load(Path ysmRoot, String modelId) {
         if (modelId == null || modelId.isBlank()) {
             return null;
         }
@@ -70,6 +78,67 @@ public final class LocalModelRepository {
             };
             OfficialDefaultAnimationLibrary.inherit(ysmRoot, bundle);
             return bundle;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    public static LoadedModel loadWithDigest(String modelId) {
+        return loadWithDigest(DEFAULT_ROOT, modelId, SourceDigestCache.defaultPersistentIndex());
+    }
+
+    public static LoadedModel loadWithDigest(Path ysmRoot, String modelId, Path persistentIndex) {
+        if (modelId == null || modelId.isBlank()) {
+            return null;
+        }
+        try {
+            Optional<LocatedModel> located = locate(ysmRoot, modelId);
+            if (located.isEmpty()) {
+                return null;
+            }
+            LocatedModel source = located.get();
+            if (source.archive()) {
+                byte[] envelope = readBounded(source.path(), MAX_ARCHIVE);
+                byte[] lookupKey = archiveLookupKey(
+                        ysmRoot, modelId, ModelDiskCache.sha256(envelope));
+                byte[] cachedDigest = SourceDigestCache.lookup(lookupKey, persistentIndex);
+                ModelBundle bundle;
+                byte[] sourceDigest;
+                if (V2PackageDecoder.hasMagic(envelope)) {
+                    Map<String, byte[]> entries = V2PackageDecoder.open(envelope);
+                    sourceDigest = cachedDigest != null
+                            ? cachedDigest
+                            : v2SourceDigest(ysmRoot, modelId, entries);
+                    if (cachedDigest == null) {
+                        SourceDigestCache.record(lookupKey, sourceDigest, persistentIndex);
+                    }
+                    bundle = readLegacyEntries(modelId, entries);
+                } else {
+                    byte[] decrypted = V3PackageDecoder.open(envelope);
+                    sourceDigest = cachedDigest != null
+                            ? cachedDigest
+                            : v3SourceDigest(ysmRoot, modelId, decrypted);
+                    if (cachedDigest == null) {
+                        SourceDigestCache.record(lookupKey, sourceDigest, persistentIndex);
+                    }
+                    bundle = V3BinaryPackageParser.parse(modelId, decrypted);
+                }
+                if (bundle == null) {
+                    return null;
+                }
+                OfficialDefaultAnimationLibrary.inherit(ysmRoot, bundle);
+                return new LoadedModel(bundle, sourceDigest);
+            }
+            ModelBundle bundle = switch (source.format()) {
+                case MANIFEST_DIRECTORY -> readDirectory(modelId, source.path());
+                case LEGACY_DIRECTORY -> readLegacyDirectory(modelId, source.path());
+                case ARCHIVE -> null;
+            };
+            if (bundle == null) {
+                return null;
+            }
+            OfficialDefaultAnimationLibrary.inherit(ysmRoot, bundle);
+            return new LoadedModel(bundle, contentDigest(ysmRoot, modelId, null));
         } catch (Exception ignored) {
             return null;
         }
@@ -155,61 +224,105 @@ public final class LocalModelRepository {
 
     /** Full source digest used to validate persistent parsed-model caches. */
     public static byte[] contentDigest(String modelId) {
-        return contentDigest(DEFAULT_ROOT, modelId);
+        return contentDigest(DEFAULT_ROOT, modelId, SourceDigestCache.defaultPersistentIndex());
     }
 
     static byte[] contentDigest(Path ysmRoot, String modelId) {
+        return contentDigest(ysmRoot, modelId,
+                DEFAULT_ROOT.equals(ysmRoot) ? SourceDigestCache.defaultPersistentIndex() : null);
+    }
+
+    public static byte[] contentDigest(Path ysmRoot, String modelId, Path persistentIndex) {
         try {
             Optional<LocatedModel> source = locate(ysmRoot, modelId);
             if (source.isEmpty()) {
                 return null;
             }
             LocatedModel located = source.get();
+            if (located.archive()) {
+                SourceDigestCache.EnvelopeProbe probe =
+                        SourceDigestCache.probeArchive(located.path(), MAX_ARCHIVE);
+                byte[] lookupKey = archiveLookupKey(ysmRoot, modelId, probe.envelopeSha256());
+                byte[] cached = SourceDigestCache.lookup(lookupKey, persistentIndex);
+                if (cached != null) {
+                    return cached;
+                }
+                byte[] envelope = probe.loadedEnvelopeBytes() != null
+                        ? probe.loadedEnvelopeBytes()
+                        : readBounded(located.path(), MAX_ARCHIVE);
+                byte[] computed = V2PackageDecoder.hasMagic(envelope)
+                        ? v2SourceDigest(ysmRoot, modelId, V2PackageDecoder.open(envelope))
+                        : v3SourceDigest(ysmRoot, modelId, V3PackageDecoder.open(envelope));
+                SourceDigestCache.record(lookupKey, computed, persistentIndex);
+                return computed;
+            }
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             // Parsed bundle semantics changed while the unreleased wire/cache version remains 1.
             // Rebuild old payloads that discarded material/script/render flags or
             // ignored package/inherited-animation multiline settings or culled flat faces.
             digest.update(MODEL_BUNDLE_SCHEMA);
             digest.update(modelId.getBytes(StandardCharsets.UTF_8));
-            if (located.archive()) {
-                byte[] envelope = readBounded(located.path(), MAX_ARCHIVE);
-                if (V2PackageDecoder.hasMagic(envelope)) {
-                    // V2 contains named assets, not the V3 binary model payload.
-                    // Fingerprint decoded content so randomized encryption material
-                    // does not invalidate otherwise identical parsed-model caches.
-                    digest.update("legacy-ysg-package-v2".getBytes(StandardCharsets.UTF_8));
-                    digest.update(JSON_GEOMETRY_SCHEMA);
-                    Map<String, byte[]> entries = V2PackageDecoder.open(envelope);
-                    for (String name : entries.keySet().stream().sorted().toList()) {
-                        byte[] encodedName = name.getBytes(StandardCharsets.UTF_8);
-                        byte[] bytes = entries.get(name);
-                        digest.update(ByteBuffer.allocate(Integer.BYTES)
-                                .putInt(encodedName.length).array());
-                        digest.update(encodedName);
-                        digest.update(ByteBuffer.allocate(Long.BYTES).putLong(bytes.length).array());
-                        digest.update(bytes);
-                    }
-                } else {
-                    byte[] decrypted = V3PackageDecoder.open(envelope);
-                    digest.update(ByteBuffer.allocate(Long.BYTES).putLong(decrypted.length).array());
-                    digest.update(decrypted);
-                }
-            } else {
-                // Rebuild JSON-derived bundles that previously dropped subpixel
-                // box faces with degenerate UVs. Binary V3 payloads are unaffected.
-                digest.update(JSON_GEOMETRY_SCHEMA);
-                for (Path file : regularFiles(located.path())) {
-                    byte[] bytes = readBounded(file, MAX_TEXTURE);
-                    digest.update(slashPath(located.path().relativize(file)).getBytes(StandardCharsets.UTF_8));
-                    digest.update(ByteBuffer.allocate(Long.BYTES).putLong(bytes.length).array());
-                    digest.update(bytes);
-                }
+            // Rebuild JSON-derived bundles that previously dropped subpixel
+            // box faces with degenerate UVs. Binary V3 payloads are unaffected.
+            digest.update(JSON_GEOMETRY_SCHEMA);
+            for (Path file : regularFiles(located.path())) {
+                byte[] bytes = readBounded(file, MAX_TEXTURE);
+                digest.update(slashPath(located.path().relativize(file)).getBytes(StandardCharsets.UTF_8));
+                digest.update(ByteBuffer.allocate(Long.BYTES).putLong(bytes.length).array());
+                digest.update(bytes);
             }
             OfficialDefaultAnimationLibrary.contributeDigest(ysmRoot, digest);
             return digest.digest();
         } catch (IOException | NoSuchAlgorithmException | RuntimeException exception) {
             return null;
         }
+    }
+
+    private static byte[] archiveLookupKey(
+            Path ysmRoot, String modelId, byte[] envelopeSha256) throws NoSuchAlgorithmException {
+        MessageDigest key = MessageDigest.getInstance("SHA-256");
+        key.update(MODEL_BUNDLE_SCHEMA);
+        key.update((byte) 0);
+        key.update(modelId.getBytes(StandardCharsets.UTF_8));
+        key.update((byte) 0);
+        key.update(envelopeSha256);
+        key.update((byte) 0);
+        OfficialDefaultAnimationLibrary.contributeDigest(ysmRoot, key);
+        return key.digest();
+    }
+
+    private static byte[] v2SourceDigest(
+            Path ysmRoot, String modelId, Map<String, byte[]> entries)
+            throws NoSuchAlgorithmException {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        digest.update(MODEL_BUNDLE_SCHEMA);
+        digest.update(modelId.getBytes(StandardCharsets.UTF_8));
+        // V2 contains named assets, not the V3 binary model payload.
+        // Fingerprint decoded content so randomized encryption material
+        // does not invalidate otherwise identical parsed-model caches.
+        digest.update("legacy-ysg-package-v2".getBytes(StandardCharsets.UTF_8));
+        digest.update(JSON_GEOMETRY_SCHEMA);
+        for (String name : entries.keySet().stream().sorted().toList()) {
+            byte[] encodedName = name.getBytes(StandardCharsets.UTF_8);
+            byte[] bytes = entries.get(name);
+            digest.update(ByteBuffer.allocate(Integer.BYTES).putInt(encodedName.length).array());
+            digest.update(encodedName);
+            digest.update(ByteBuffer.allocate(Long.BYTES).putLong(bytes.length).array());
+            digest.update(bytes);
+        }
+        OfficialDefaultAnimationLibrary.contributeDigest(ysmRoot, digest);
+        return digest.digest();
+    }
+
+    private static byte[] v3SourceDigest(
+            Path ysmRoot, String modelId, byte[] decrypted) throws NoSuchAlgorithmException {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        digest.update(MODEL_BUNDLE_SCHEMA);
+        digest.update(modelId.getBytes(StandardCharsets.UTF_8));
+        digest.update(ByteBuffer.allocate(Long.BYTES).putLong(decrypted.length).array());
+        digest.update(decrypted);
+        OfficialDefaultAnimationLibrary.contributeDigest(ysmRoot, digest);
+        return digest.digest();
     }
 
     private static ModelBundle readDirectory(String modelId, Path directory) throws IOException {
@@ -324,17 +437,21 @@ public final class LocalModelRepository {
     private static ModelBundle readArchive(String modelId, Path archive) throws IOException {
         byte[] envelope = readBounded(archive, MAX_ARCHIVE);
         if (V2PackageDecoder.hasMagic(envelope)) {
-            Map<String, byte[]> entries = V2PackageDecoder.open(envelope);
-            return readLegacyModel(modelId, entries.keySet().stream().sorted().toList(),
-                    (name, limit) -> {
-                        byte[] bytes = entries.get(name);
-                        if (bytes == null || bytes.length > limit) {
-                            throw new IOException("Missing or oversized legacy model asset: " + name);
-                        }
-                        return bytes;
-                    });
+            return readLegacyEntries(modelId, V2PackageDecoder.open(envelope));
         }
         return V3BinaryPackageParser.parse(modelId, V3PackageDecoder.open(envelope));
+    }
+
+    private static ModelBundle readLegacyEntries(
+            String modelId, Map<String, byte[]> entries) throws IOException {
+        return readLegacyModel(modelId, entries.keySet().stream().sorted().toList(),
+                (name, limit) -> {
+                    byte[] bytes = entries.get(name);
+                    if (bytes == null || bytes.length > limit) {
+                        throw new IOException("Missing or oversized legacy model asset: " + name);
+                    }
+                    return bytes;
+                });
     }
 
     private static ModelBundle readLegacyDirectory(String modelId, Path directory)
