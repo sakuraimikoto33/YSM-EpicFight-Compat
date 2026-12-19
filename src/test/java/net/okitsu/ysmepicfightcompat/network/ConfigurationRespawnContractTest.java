@@ -117,7 +117,7 @@ class ConfigurationRespawnContractTest {
     }
 
     @Test
-    void readyRespawnsFlushEveryEndTickBeforeTheTwentyTickSelectionPoll() throws IOException {
+    void readyRespawnsFlushEveryEndTickBeforeThePeriodicSelectionPoll() throws IOException {
         MethodCode tick = method(read(SELECTION), "serverTick");
         assertTrue(tick.annotations.contains(SUBSCRIBE));
         assertEquals("(Lnet/neoforged/neoforge/event/tick/ServerTickEvent$Post;)V",
@@ -130,8 +130,7 @@ class ConfigurationRespawnContractTest {
 
         assertTrue(server < flush && flush < tickCount);
         assertTrue(tickCount < modulo && modulo < synchronization);
-        assertEquals(Opcodes.BIPUSH, tick.steps.get(tickCount + 1).opcode);
-        assertEquals(20, tick.steps.get(tickCount + 1).operand);
+        assertEquals(Opcodes.ICONST_2, tick.steps.get(tickCount + 1).opcode);
         assertTrue(tick.steps.subList(flush + 1, tickCount).stream()
                 .noneMatch(step -> step.target != null),
                 "The selection poll interval must not gate the respawn flush");

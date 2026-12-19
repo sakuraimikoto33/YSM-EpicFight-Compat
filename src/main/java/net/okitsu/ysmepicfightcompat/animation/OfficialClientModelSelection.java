@@ -35,17 +35,22 @@ public final class OfficialClientModelSelection {
         }
     }
 
-    static String modelId(Player player) {
-        if (player == null) return null;
+    /** Reads the live client selection status without serializing player NBT. */
+    public static LiveClientSelection liveSelection(Player player) {
+        if (player == null) return LiveClientSelection.unavailable();
         Object state;
         synchronized (STATES) {
             prune();
             WeakReference<Object> reference = STATES.get(new WeakIdentityKey<>(player, null));
             state = reference == null ? null : reference.get();
         }
-        if (state == null) return null;
+        if (state == null) return LiveClientSelection.unavailable();
         MappedClientModelSelection current = access();
-        return current == null ? null : current.modelId(state);
+        return current == null ? LiveClientSelection.unavailable() : current.liveSelection(state);
+    }
+
+    static String modelId(Player player) {
+        return liveSelection(player).modelId();
     }
 
     public static void remove(Player player) {

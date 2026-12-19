@@ -18,7 +18,7 @@ import java.util.concurrent.ConcurrentHashMap;
 /** Mirrors official YSM selections to compatibility clients that render Epic Fight meshes. */
 @EventBusSubscriber(modid = CompatMod.MOD_ID, bus = EventBusSubscriber.Bus.GAME)
 public final class SelectionBroadcaster {
-    private static final int POLL_INTERVAL = 20;
+    private static final int POLL_INTERVAL = 2;
     private static final Map<UUID, Snapshot> LAST_SENT = new ConcurrentHashMap<>();
 
     private record Snapshot(String modelId, String textureName) {

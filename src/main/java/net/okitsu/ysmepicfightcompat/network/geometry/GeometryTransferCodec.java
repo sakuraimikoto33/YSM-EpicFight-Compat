@@ -9,6 +9,8 @@ import net.okitsu.ysmepicfightcompat.assets.ModelFunctionAssets;
 import net.okitsu.ysmepicfightcompat.geometry.GeometryDocument;
 import org.joml.Vector3f;
 
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
@@ -35,6 +37,7 @@ public final class GeometryTransferCodec {
     // unbounded animation durations to zero. This NaN bit pattern cannot match
     // the finite widthScale that occupied this position in the previous format.
     private static final int UNBOUNDED_DURATION_MARKER = 0x7FC05945;
+    private static final int STREAM_BUFFER_BYTES = 64 * 1024;
     public static final int MAX_COMPRESSED_BYTES = 64 * 1024 * 1024;
     private static final int MAX_EXPANDED_BYTES = 256 * 1024 * 1024;
     private static final int MAX_BONES = 65_536;
@@ -62,10 +65,13 @@ public final class GeometryTransferCodec {
         if (model == null || model.geometry() == null) {
             throw new IOException("Missing model geometry");
         }
-        ByteArrayOutputStream target = new ByteArrayOutputStream();
+        ByteArrayOutputStream target = new ByteArrayOutputStream(STREAM_BUFFER_BYTES);
+        // Keep the standard default GZIP compression level so compressed bytes and
+        // SHA-256 payload digests stay bit-identical to existing disk caches.
         try (GZIPOutputStream gzip = new GZIPOutputStream(
-                new OutputLimit(target, MAX_COMPRESSED_BYTES));
-             DataOutputStream output = new DataOutputStream(gzip)) {
+                new OutputLimit(target, MAX_COMPRESSED_BYTES), STREAM_BUFFER_BYTES);
+             DataOutputStream output = new DataOutputStream(
+                     new BufferedOutputStream(gzip, STREAM_BUFFER_BYTES))) {
             output.writeInt(MAGIC);
             output.writeInt(VERSION);
             output.writeInt(UNBOUNDED_DURATION_MARKER);
@@ -93,9 +99,11 @@ public final class GeometryTransferCodec {
         if (payload == null || payload.length == 0 || payload.length > MAX_COMPRESSED_BYTES) {
             throw new IOException("Invalid compressed model transfer size");
         }
-        try (GZIPInputStream gzip = new GZIPInputStream(new ByteArrayInputStream(payload));
+        try (GZIPInputStream gzip = new GZIPInputStream(
+                new ByteArrayInputStream(payload), STREAM_BUFFER_BYTES);
              InputLimit limited = new InputLimit(gzip, MAX_EXPANDED_BYTES);
-             DataInputStream input = new DataInputStream(limited)) {
+             DataInputStream input = new DataInputStream(
+                     new BufferedInputStream(limited, STREAM_BUFFER_BYTES))) {
             if (input.readInt() != MAGIC || input.readInt() != VERSION) {
                 throw new IOException("Unsupported model transfer format");
             }
