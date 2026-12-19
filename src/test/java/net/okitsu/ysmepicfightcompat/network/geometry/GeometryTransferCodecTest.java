@@ -427,6 +427,34 @@ class GeometryTransferCodecTest {
     }
 
     @Test
+    void bufferedEncodingPreservesBitIdenticalGzipPayloadAndDigestAcrossMultiChunkStreams()
+            throws IOException {
+        GeometryDocument geometry = new GeometryDocument();
+        GeometryDocument.Bone root = bone("root", "");
+        for (int index = 0; index < 4_000; index++) {
+            root.faces().add(face());
+        }
+        geometry.add(root);
+        geometry.linkHierarchy();
+        ModelBundle model = ModelBundle.remote("digest-stability", geometry, Map.of(),
+                1.0F, 1.0F, "default");
+        byte[] texture = new byte[200_000];
+        for (int index = 0; index < texture.length; index++) {
+            texture[index] = (byte) (index * 31 + 7);
+        }
+        model.textures().put("default", texture);
+
+        byte[] encoded = GeometryTransferCodec.encode(model);
+        byte[] rawExpanded = expanded(encoded);
+        byte[] legacyUnbufferedGzip = gzip(rawExpanded);
+
+        // Buffered default-level GZIP must stay bit-for-bit identical so RemoteModelDiskCache
+        // and ServerModelDiskCache SHA-256 payloadDigests never invalidate or re-deliver.
+        assertArrayEquals(legacyUnbufferedGzip, encoded);
+        assertArrayEquals(ModelDiskCache.sha256(legacyUnbufferedGzip), ModelDiskCache.sha256(encoded));
+    }
+
+    @Test
     void keepsUnreleasedProtocolsAtVersionOne() throws IOException {
         assertEquals("1", CompatNetwork.PROTOCOL);
 

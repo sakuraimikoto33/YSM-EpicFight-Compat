@@ -19,13 +19,17 @@ class MappedClientModelSelectionTest {
         ClientState context = new ClientState();
         context.id = "test:model_a";
         assertEquals("test:model_a", selection.modelId(context));
+        assertEquals(LiveClientSelection.selected("test:model_a"), selection.liveSelection(context));
 
         context.id = "test:model_b";
         assertEquals("test:model_b", selection.modelId(context));
+        assertEquals(LiveClientSelection.selected("test:model_b"), selection.liveSelection(context));
         context.disabled = true;
         assertNull(selection.modelId(context));
+        assertEquals(LiveClientSelection.disabled(), selection.liveSelection(context));
         context.disabled = false;
         assertEquals("test:model_b", selection.modelId(context));
+        assertEquals(LiveClientSelection.selected("test:model_b"), selection.liveSelection(context));
     }
 
     @Test
@@ -35,10 +39,18 @@ class MappedClientModelSelectionTest {
         for (String id : new String[]{null, "", " ", "\t\r\n"}) {
             context.id = id;
             assertNull(assertDoesNotThrow(() -> selection.modelId(context)));
+            assertEquals(LiveClientSelection.none(),
+                    assertDoesNotThrow(() -> selection.liveSelection(context)));
         }
         assertNull(assertDoesNotThrow(() -> selection.modelId(null)));
+        assertEquals(LiveClientSelection.unavailable(),
+                assertDoesNotThrow(() -> selection.liveSelection(null)));
         assertNull(assertDoesNotThrow(() -> selection.modelId(new Object())));
+        assertEquals(LiveClientSelection.unavailable(),
+                assertDoesNotThrow(() -> selection.liveSelection(new Object())));
         assertNull(assertDoesNotThrow(() -> selection.modelId(new Shapes())));
+        assertEquals(LiveClientSelection.unavailable(),
+                assertDoesNotThrow(() -> selection.liveSelection(new Shapes())));
     }
 
     @Test
@@ -90,9 +102,13 @@ class MappedClientModelSelectionTest {
                 new LinkageError("synthetic linkage failure")}) {
             context.idFailure = failure;
             assertNull(assertDoesNotThrow(() -> selection.modelId(context)));
+            assertEquals(LiveClientSelection.unavailable(),
+                    assertDoesNotThrow(() -> selection.liveSelection(context)));
             context.idFailure = null;
             context.disabledFailure = failure;
             assertNull(assertDoesNotThrow(() -> selection.modelId(context)));
+            assertEquals(LiveClientSelection.unavailable(),
+                    assertDoesNotThrow(() -> selection.liveSelection(context)));
             context.disabledFailure = null;
         }
         context.id = "test:model_b";

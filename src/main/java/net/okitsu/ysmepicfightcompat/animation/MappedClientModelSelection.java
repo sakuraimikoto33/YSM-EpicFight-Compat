@@ -36,17 +36,26 @@ final class MappedClientModelSelection {
         }
     }
 
+    /** Distinguishes unavailable state, explicit disabled flag, blank IDs, and active models. */
+    LiveClientSelection liveSelection(Object context) {
+        if (context == null || !modelId.type().parameterType(0).isInstance(context)
+                || !disabled.type().parameterType(0).isInstance(context)) {
+            return LiveClientSelection.unavailable();
+        }
+        try {
+            if ((boolean) disabled.invoke(context)) {
+                return LiveClientSelection.disabled();
+            }
+            String selected = (String) modelId.invoke(context);
+            return LiveClientSelection.selected(selected);
+        } catch (Throwable unavailable) {
+            return LiveClientSelection.unavailable();
+        }
+    }
+
     /** Never caches the selected ID: the same context changes when the user selects another model. */
     String modelId(Object context) {
-        if (context == null || !modelId.type().parameterType(0).isInstance(context)
-                || !disabled.type().parameterType(0).isInstance(context)) return null;
-        try {
-            if ((boolean) disabled.invoke(context)) return null;
-            String selected = (String) modelId.invoke(context);
-            return selected == null || selected.isBlank() ? null : selected;
-        } catch (Throwable unavailable) {
-            return null;
-        }
+        return liveSelection(context).modelId();
     }
 
     private static MethodHandle getter(YsmMethodSymbol symbol, Class<?> result, ClassLoader loader)

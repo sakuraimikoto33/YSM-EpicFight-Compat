@@ -117,7 +117,7 @@ class ConfigurationRespawnContractTest {
     }
 
     @Test
-    void readyRespawnsFlushEveryEndTickBeforeTheTwentyTickSelectionPoll() throws IOException {
+    void readyRespawnsFlushEveryEndTickBeforeThePeriodicSelectionPoll() throws IOException {
         MethodCode tick = method(read(SELECTION), "serverTick");
         assertTrue(tick.annotations.contains(SUBSCRIBE));
         int end = only(tick.fields("net/minecraftforge/event/TickEvent$Phase", "END"));
@@ -136,8 +136,7 @@ class ConfigurationRespawnContractTest {
                 "START ticks must return before reaching the respawn flush");
         assertTrue(tick.labels.get(phaseGuard.target) > end + 2
                 && tick.labels.get(phaseGuard.target) < server);
-        assertEquals(Opcodes.BIPUSH, tick.steps.get(tickCount + 1).opcode);
-        assertEquals(20, tick.steps.get(tickCount + 1).operand);
+        assertEquals(Opcodes.ICONST_2, tick.steps.get(tickCount + 1).opcode);
         assertTrue(tick.steps.subList(flush + 1, tickCount).stream()
                 .noneMatch(step -> step.target != null),
                 "The selection poll interval must not gate the respawn flush");

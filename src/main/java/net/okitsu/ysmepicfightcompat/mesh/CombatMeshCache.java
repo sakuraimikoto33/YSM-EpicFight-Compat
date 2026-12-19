@@ -49,8 +49,6 @@ import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
@@ -73,13 +71,10 @@ public final class CombatMeshCache {
     private static final Map<String, Integer> RELEASE_AFTER_TICKS = new ConcurrentHashMap<>();
     private static final Map<LivingEntity, String> ENTITY_MODELS = new WeakHashMap<>();
 
-    private static final ExecutorService WORKERS = Executors.newFixedThreadPool(
-            Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors())), task -> {
-                Thread worker = new Thread(task, "ysm-ef-model-converter");
-                worker.setDaemon(true);
-                return worker;
-            });
-    private static final Semaphore CONVERSION_PERMITS = new Semaphore(2);
+    private static final ExecutorService WORKERS = ConversionPriorityScheduler.newWorkerPool(
+            Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors())));
+    private static final ConversionPriorityScheduler.PermitGate CONVERSION_PERMITS =
+            new ConversionPriorityScheduler.PermitGate(2);
     private static final AtomicInteger GENERATION = new AtomicInteger();
     private static final int RELEASE_DELAY = 5;
     private static final long UPLOAD_TIME_BUDGET = 10_000_000L;
@@ -166,7 +161,9 @@ public final class CombatMeshCache {
             pending = true;
             int generation = GENERATION.get();
             ModelBundle model = remote == null ? null : remote.model();
-            WORKERS.execute(() -> convert(modelId, model, local, generation, release));
+            boolean highPriority = isLocalPlayer(sourceEntity);
+            WORKERS.execute(ConversionPriorityScheduler.conversionTask(highPriority,
+                    () -> convert(modelId, model, local, highPriority, generation, release)));
             submitted = true;
         } finally {
             if (!submitted) {
@@ -208,6 +205,7 @@ public final class CombatMeshCache {
             PlayerSelectionResolver.Selection selection = PlayerSelectionResolver.current(player);
             observeEntitySelection(player,
                     selection == null ? null : selection.modelId());
+            prewarmPlayerSelection(minecraft, player, selection);
             CompatHumanoidMesh mesh = selection == null
                     ? null : readyMesh(selection.modelId());
             if (mesh == null) {
@@ -494,10 +492,10 @@ public final class CombatMeshCache {
     }
 
     private static void convert(String modelId, ModelBundle remote, boolean local,
-                                int expectedGeneration, Runnable release) {
+                                boolean highPriority, int expectedGeneration, Runnable release) {
         boolean acquired = false;
         try {
-            CONVERSION_PERMITS.acquire();
+            CONVERSION_PERMITS.acquire(highPriority);
             acquired = true;
             ModelBundle source = remote != null ? remote : ClientLocalModelCache.load(modelId);
             Conversion conversion = bake(source);
@@ -645,6 +643,72 @@ public final class CombatMeshCache {
         CompatMod.LOG.info(
                 "YSM-EF Compat: converted '{}' in memory ({} faces)",
                 conversion.modelId(), conversion.faces());
+        prewarmRegisteredModelTextures(conversion);
+    }
+
+    private static boolean isLocalPlayer(LivingEntity entity) {
+        if (!(entity instanceof Player)) {
+            return false;
+        }
+        try {
+            Minecraft minecraft = Minecraft.getInstance();
+            return minecraft != null && entity == minecraft.player;
+        } catch (RuntimeException | LinkageError unavailable) {
+            return false;
+        }
+    }
+
+    private static void prewarmPlayerSelection(
+            Minecraft minecraft, Player player, PlayerSelectionResolver.Selection selection) {
+        if (selection == null || player != minecraft.player) {
+            return;
+        }
+        ensure(selection.modelId(), player);
+        if (MESHES.containsKey(selection.modelId())) {
+            ResourceLocation location = texture(selection.modelId(), selection.textureName());
+            if (location != null) {
+                requestTextureUpload(location);
+            }
+        }
+    }
+
+    private static void prewarmRegisteredModelTextures(Conversion conversion) {
+        if (conversion.textures().isEmpty()) {
+            return;
+        }
+        boolean matchedSelection = false;
+        try {
+            Minecraft minecraft = Minecraft.getInstance();
+            if (minecraft != null && minecraft.level != null) {
+                for (net.minecraft.client.player.AbstractClientPlayer player
+                        : minecraft.level.players()) {
+                    PlayerSelectionResolver.Selection selection =
+                            PlayerSelectionResolver.current(player);
+                    if (selection != null && conversion.modelId().equals(selection.modelId())) {
+                        matchedSelection = true;
+                        ResourceLocation location = texture(
+                                conversion.modelId(), selection.textureName());
+                        if (location != null) {
+                            requestTextureUpload(location);
+                        }
+                    }
+                }
+                if (!matchedSelection) {
+                    boolean trackedEntityUsesModel;
+                    synchronized (ENTITY_MODELS) {
+                        trackedEntityUsesModel = ENTITY_MODELS.containsValue(conversion.modelId());
+                    }
+                    if (trackedEntityUsesModel) {
+                        ResourceLocation location = texture(conversion.modelId(), "");
+                        if (location != null) {
+                            requestTextureUpload(location);
+                        }
+                    }
+                }
+            }
+        } catch (RuntimeException | LinkageError ignored) {
+            // Headless or unit-test environments without a live client skip pre-warming.
+        }
     }
 
     /**

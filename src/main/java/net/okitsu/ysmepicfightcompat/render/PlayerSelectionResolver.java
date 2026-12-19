@@ -7,6 +7,8 @@ import net.minecraft.world.level.Level;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.api.distmarker.OnlyIn;
 import net.minecraftforge.server.ServerLifecycleHooks;
+import net.okitsu.ysmepicfightcompat.animation.LiveClientSelection;
+import net.okitsu.ysmepicfightcompat.animation.OfficialClientModelSelection;
 import net.okitsu.ysmepicfightcompat.network.PlayerSelectionNbt;
 import net.okitsu.ysmepicfightcompat.network.RemoteSelectionState;
 
@@ -14,17 +16,14 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
-/** Resolves a player selection from integrated-server state or dedicated-server sync. */
+/** Resolves a player selection from integrated-server state, dedicated-server sync, and live client state. */
 @OnlyIn(Dist.CLIENT)
 public final class PlayerSelectionResolver {
     public record Selection(String modelId, String textureName) {
     }
 
-    private record Cached(Level level, long readAt, Selection selection) {
-    }
-
-    private static final long CACHE_TICKS = 20;
-    private static final Map<UUID, Cached> CACHE = new ConcurrentHashMap<>();
+    private static final Map<UUID, SelectionCachePolicy.State<Selection>> CACHE =
+            new ConcurrentHashMap<>();
 
     private PlayerSelectionResolver() {
     }
@@ -35,14 +34,21 @@ public final class PlayerSelectionResolver {
         }
         Level level = player.level();
         long now = level.getGameTime();
-        Cached cached = CACHE.get(player.getUUID());
-        if (cached != null && cached.level() == level
-                && now >= cached.readAt() && now - cached.readAt() < CACHE_TICKS) {
-            return cached.selection();
+        UUID playerId = player.getUUID();
+        LiveClientSelection live = OfficialClientModelSelection.liveSelection(player);
+        SelectionCachePolicy.State<Selection> previous = CACHE.get(playerId);
+        SelectionCachePolicy.State<Selection> next = SelectionCachePolicy.decide(
+                level,
+                now,
+                previous,
+                live,
+                Selection::modelId,
+                modelId -> new Selection(modelId, ""),
+                () -> resolve(player));
+        if (next != previous) {
+            CACHE.put(playerId, next);
         }
-        Selection selected = resolve(player);
-        CACHE.put(player.getUUID(), new Cached(level, now, selected));
-        return selected;
+        return next.selection();
     }
 
     public static void clear() {
