@@ -49,6 +49,7 @@ final class OfficialDefaultAnimationLibrary {
         }
     }
 
+    private static volatile Snapshot immutableCached;
     private static volatile Snapshot cached;
 
     private OfficialDefaultAnimationLibrary() {
@@ -69,12 +70,19 @@ final class OfficialDefaultAnimationLibrary {
     }
 
     private static Snapshot snapshot(Path ysmRoot) {
+        // Mod-JAR and classpath resources are immutable for the lifetime of the JVM.
+        Snapshot fixed = immutableCached;
+        if (fixed != null) {
+            return fixed;
+        }
         // Official YSM loads its primary model directly from its own mod asset. Resolve
         // that exact mod file first so another classpath resource with the same name
         // cannot become the inheritance authority.
         Source source = modSource();
+        boolean immutable = source != null;
         if (source == null) {
             source = classpathSource();
+            immutable = source != null;
         }
         if (source == null) {
             source = diskSource(ysmRoot);
@@ -84,10 +92,16 @@ final class OfficialDefaultAnimationLibrary {
         }
         Snapshot known = cached;
         if (known != null && MessageDigest.isEqual(known.digest(), source.digest())) {
+            if (immutable) {
+                immutableCached = known;
+            }
             return known;
         }
         Snapshot parsed = new Snapshot(source.digest(), parseAnimations(source));
         cached = parsed;
+        if (immutable) {
+            immutableCached = parsed;
+        }
         return parsed;
     }
 
