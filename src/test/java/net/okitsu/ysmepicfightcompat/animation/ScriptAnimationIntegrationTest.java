@@ -1130,6 +1130,56 @@ class ScriptAnimationIntegrationTest {
             return program.sampleScriptControllersAt(now, selection, environment, scripts,
                     controllerState, movementEnabled, naturalLadderRequested);
         }
+
+        ParallelAnimationProgram.Frame sampleRoulette(
+                double now, AutomaticAnimationSelector.Selection selection,
+                String rouletteAnimation, double rouletteElapsed) {
+            return program.sampleScriptControllersAt(now, selection,
+                    rouletteAnimation, rouletteElapsed, environment, scripts,
+                    controllerState, false, false);
+        }
+    }
+
+    @Test
+    void mountedAndRouletteStatesUnifyScriptAndBuiltinControllersInWholeModelHierarchy() {
+        AnimationController mainBuiltin = builtinController("player.main", 0);
+        AnimationController holdBuiltin = builtinController("player.hold_mainhand", 0);
+        List<AnimationClip> clips = List.of(
+                scaleClip("pre_parallel0", "ear", 0),
+                rotationClip("sit", "head", 35),
+                rotationClip("idle", "head", 15),
+                rotationClip("script_hold", "head", 55),
+                scaleClip("extra0", "ear", 1));
+        Fixture fixture = fixture(clips,
+                Map.of(mainBuiltin.name(), mainBuiltin, holdBuiltin.name(), holdBuiltin),
+                Map.of("hold@player_ctrl_hold_mainhand", """
+                        v.override_hold ? {
+                            ctrl.set_animation('script_hold');
+                            return ctrl.state_continue;
+                        };
+                        return ctrl.state_bypass;
+                        """));
+
+        AutomaticAnimationSelector.ActiveClip sit = active("sit");
+        AutomaticAnimationSelector.Selection mountedSelection =
+                new AutomaticAnimationSelector.Selection(List.of(sit), sit, null, Set.of());
+        fixture.environment.writeVariable(ExpressionEngine.slot("v.override_hold"), 1);
+        ParallelAnimationProgram.Frame mounted = fixture.sample(0.1, mountedSelection, false);
+        assertTrue(mounted.replaceEpicFightPose());
+        assertRotationZ(55, mounted.wholeModelDeltas()[0]);
+        assertIdentity(mounted.parallelDeltas()[0]);
+
+        AutomaticAnimationSelector.ActiveClip idle = active("idle");
+        AutomaticAnimationSelector.Selection idleSelection =
+                new AutomaticAnimationSelector.Selection(List.of(idle), idle, null, Set.of());
+        fixture.environment.writeVariable(ExpressionEngine.slot("v.override_hold"), 0);
+        ParallelAnimationProgram.Frame roulette = fixture.sampleRoulette(
+                0.2, idleSelection, "extra0", 0.2);
+        assertTrue(roulette.replaceEpicFightPose());
+        assertFalse(roulette.hiddenBones().contains("ear"));
+        assertRotationZ(15, roulette.wholeModelDeltas()[0]);
+        assertRotationZ(15, roulette.wholeModelDeltas()[1]);
+        assertIdentity(roulette.parallelDeltas()[1]);
     }
 
     private static AutomaticAnimationSelector.Selection selection(String mainName) {

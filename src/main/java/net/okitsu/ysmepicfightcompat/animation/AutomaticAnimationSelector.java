@@ -210,6 +210,10 @@ final class AutomaticAnimationSelector {
         return clips.keySet();
     }
 
+    String vehicleClip(Entity vehicle) {
+        return entityCondition("vehicle", vehicle);
+    }
+
     private void observeAttacked(LivingEntity entity, double now, State state) {
         if (entity.hurtTime > 0
                 && (state.lastHurtTime <= 0 || entity.hurtTime > state.lastHurtTime)) {

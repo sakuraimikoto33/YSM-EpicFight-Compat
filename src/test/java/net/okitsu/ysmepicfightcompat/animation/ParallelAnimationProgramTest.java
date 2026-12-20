@@ -162,7 +162,7 @@ class ParallelAnimationProgramTest {
     }
 
     @Test
-    void keepsParallelAndRouletteTransformsInSeparateSpaces() {
+    void keepsParallelAndRouletteTransformsInUnifiedFullBodyHierarchy() {
         GeometryDocument geometry = headAndEar();
         AnimationClip parallel = new AnimationClip("pre_parallel0");
         parallel.boneTracks().put("ear", rotation(0.0D, 0.0D, 15.0D));
@@ -180,10 +180,11 @@ class ParallelAnimationProgramTest {
         Matrix4f rouletteHead = new Matrix4f()
                 .rotateZ((float) Math.toRadians(90.0D));
         assertIdentity(frame.parallelDeltas()[0]);
-        assertMatrix(parallelEar, frame.parallelDeltas()[1]);
+        assertIdentity(frame.parallelDeltas()[1]);
         assertMatrix(rouletteHead, frame.wholeModelDeltas()[0]);
-        assertMatrix(rouletteHead, frame.wholeModelDeltas()[1]);
-        assertFalse(frame.replaceEpicFightPose());
+        assertMatrix(new Matrix4f(rouletteHead).mul(parallelEar),
+                frame.wholeModelDeltas()[1]);
+        assertTrue(frame.replaceEpicFightPose());
     }
 
     @Test
@@ -3511,6 +3512,328 @@ class ParallelAnimationProgramTest {
                 && Math.abs(matrix.m20) < 0.00001F && Math.abs(matrix.m21) < 0.00001F
                 && Math.abs(matrix.m23) < 0.00001F && Math.abs(matrix.m30) < 0.00001F
                 && Math.abs(matrix.m31) < 0.00001F && Math.abs(matrix.m32) < 0.00001F;
+    }
+
+    private static GeometryDocument fullBodyHumanoidPropAndTailRig() {
+        GeometryDocument geometry = new GeometryDocument();
+        GeometryDocument.Bone root = new GeometryDocument.Bone("Root");
+        GeometryDocument.Bone body = new GeometryDocument.Bone("AllBody");
+        GeometryDocument.Bone upper = new GeometryDocument.Bone("UpBody");
+        GeometryDocument.Bone head = new GeometryDocument.Bone("Head");
+        GeometryDocument.Bone rightArm = new GeometryDocument.Bone("RightArm");
+        GeometryDocument.Bone rightForearm = new GeometryDocument.Bone("RightForeArm");
+        GeometryDocument.Bone rightHand = new GeometryDocument.Bone("RightHand");
+        GeometryDocument.Bone grip = new GeometryDocument.Bone("grip");
+        GeometryDocument.Bone prop = new GeometryDocument.Bone("custom_prop");
+        GeometryDocument.Bone leftArm = new GeometryDocument.Bone("LeftArm");
+        GeometryDocument.Bone downBody = new GeometryDocument.Bone("DownBody");
+        GeometryDocument.Bone rightLeg = new GeometryDocument.Bone("RightLeg");
+        GeometryDocument.Bone tail = new GeometryDocument.Bone("tail");
+        body.parentName("Root");
+        upper.parentName("AllBody");
+        head.parentName("UpBody");
+        rightArm.parentName("UpBody");
+        rightForearm.parentName("RightArm");
+        rightHand.parentName("RightForeArm");
+        grip.parentName("RightHand");
+        prop.parentName("grip");
+        leftArm.parentName("UpBody");
+        downBody.parentName("AllBody");
+        rightLeg.parentName("DownBody");
+        tail.parentName("AllBody");
+        prop.faces().add(new GeometryDocument.Face(new Vector3f[]{
+                new Vector3f(-0.5F, 0.0F, 0.0F),
+                new Vector3f(0.5F, 0.0F, 0.0F),
+                new Vector3f(0.5F, 2.0F, 0.0F),
+                new Vector3f(-0.5F, 2.0F, 0.0F)},
+                new float[][]{{0.0F, 0.0F}, {1.0F, 0.0F},
+                        {1.0F, 1.0F}, {0.0F, 1.0F}},
+                new Vector3f(0.0F, 0.0F, 1.0F)));
+        for (GeometryDocument.Bone bone : List.of(root, body, upper, head,
+                rightArm, rightForearm, rightHand, grip, prop,
+                leftArm, downBody, rightLeg, tail)) {
+            geometry.add(bone);
+        }
+        geometry.linkHierarchy();
+        return geometry;
+    }
+
+    @Test
+    void roulettePoseUnifiesPreParallelPropsMainBaseOverridesTailAndYieldsToEpicFightAction() {
+        GeometryDocument geometry = fullBodyHumanoidPropAndTailRig();
+        AuxiliaryBoneLayout layout = AuxiliaryBoneLayout.create(geometry);
+        int rightArmIdx = layout.entryForBoneName("RightArm").auxiliaryIndex();
+        int rightLegIdx = layout.entryForBoneName("RightLeg").auxiliaryIndex();
+        int propIdx = layout.entryForBoneName("custom_prop").auxiliaryIndex();
+        int tailIdx = layout.entryForBoneName("tail").auxiliaryIndex();
+
+        AnimationClip pre = new AnimationClip("pre_parallel0");
+        AnimationClip.BoneTracks hiddenProp = new AnimationClip.BoneTracks();
+        hiddenProp.scale(constantTrack(0.0D, 0.0D, 0.0D));
+        pre.boneTracks().put("custom_prop", hiddenProp);
+        pre.boneTracks().put("tail", rotation(0.0D, 0.0D, 10.0D));
+
+        AnimationClip idle = new AnimationClip("idle");
+        idle.playback(AnimationClip.Playback.REPEAT);
+        idle.boneTracks().put("RightLeg", rotation(0.0D, 0.0D, -20.0D));
+        idle.boneTracks().put("tail", rotation(0.0D, 0.0D, 25.0D));
+
+        AnimationClip roulette = new AnimationClip("extra0");
+        roulette.duration(2.0F);
+        roulette.playback(AnimationClip.Playback.REPEAT);
+        roulette.boneTracks().put("RightArm", rotation(0.0D, 0.0D, 70.0D));
+        roulette.boneTracks().put("tail", rotation(0.0D, 0.0D, 40.0D));
+        AnimationClip.BoneTracks visibleProp = new AnimationClip.BoneTracks();
+        visibleProp.scale(constantTrack(1.0D, 1.0D, 1.0D));
+        roulette.boneTracks().put("custom_prop", visibleProp);
+
+        AnimationClip postParallel = new AnimationClip("parallel0");
+        postParallel.boneTracks().put("tail", rotation(0.0D, 0.0D, 5.0D));
+
+        ParallelAnimationProgram program = new ParallelAnimationProgram(
+                geometry,
+                Map.of(pre.name(), pre, idle.name(), idle,
+                        roulette.name(), roulette, postParallel.name(), postParallel),
+                layout, 1.0F, 1.0F);
+
+        ParallelAnimationProgram.Frame active = program.sampleRouletteAt(
+                0.2D, List.of("idle"), "idle", "extra0", 0.2D, false,
+                new NeutralEnvironment(), new AnimationControllerProgram.RuntimeState());
+        assertTrue(active.replaceEpicFightPose());
+        assertNotNull(active.movementPoseKey());
+        assertTrue(active.movementPoseKey().startsWith("roulette:extra0:"));
+        assertFalse(active.hiddenBones().contains("custom_prop"));
+        assertIdentity(active.parallelDeltas()[tailIdx]);
+        assertIdentity(active.parallelDeltas()[propIdx]);
+        assertFalse(isIdentity(active.wholeModelDeltas()[rightLegIdx]));
+        assertFalse(isIdentity(active.wholeModelDeltas()[rightArmIdx]));
+        Matrix4f expectedTail = new Matrix4f()
+                .rotateZ((float) Math.toRadians(45.0D));
+        assertMatrix(expectedTail, active.wholeModelDeltas()[tailIdx]);
+
+        ParallelAnimationProgram.Frame preempted = program.sampleRouletteAt(
+                0.2D, List.of("idle"), "idle", "extra0", 0.2D, true,
+                new NeutralEnvironment(), new AnimationControllerProgram.RuntimeState());
+        assertFalse(preempted.replaceEpicFightPose());
+        assertTrue(preempted.hiddenBones().contains("custom_prop"));
+        assertIdentity(preempted.wholeModelDeltas()[rightArmIdx]);
+        Matrix4f epicIdleTail = new Matrix4f()
+                .rotateZ((float) Math.toRadians(30.0D));
+        assertMatrix(epicIdleTail, preempted.parallelDeltas()[tailIdx]);
+    }
+
+    @Test
+    void timelineOnlyRouletteFiresWithoutReplacingEpicFightBodyPose() {
+        GeometryDocument geometry = headAndEar();
+        AnimationClip voiceOnly = new AnimationClip("extra0");
+        voiceOnly.duration(1.0F);
+        voiceOnly.timeline().add(new AnimationClip.TimelineEvent(
+                0.0F, List.of("v.spoken = 1;")));
+        ParallelAnimationProgram program = program(geometry, voiceOnly);
+        NeutralEnvironment env = new NeutralEnvironment();
+
+        ParallelAnimationProgram.Frame frame = program.sampleAt(
+                0.0D, "extra0", 0.1D, env);
+
+        assertFalse(frame.replaceEpicFightPose());
+        assertIdentity(frame.wholeModelDeltas()[0]);
+    }
+
+    @Test
+    void mountedPoseUnifiesPropsHoldWeaponsPassengerAndPostMainAndYieldsDuringHorsebackCombat() {
+        GeometryDocument geometry = fullBodyHumanoidPropAndTailRig();
+        AuxiliaryBoneLayout layout = AuxiliaryBoneLayout.create(geometry);
+        int downBodyIdx = layout.entryForBoneName("DownBody").auxiliaryIndex();
+        int rightArmIdx = layout.entryForBoneName("RightArm").auxiliaryIndex();
+        int leftArmIdx = layout.entryForBoneName("LeftArm").auxiliaryIndex();
+        int rightLegIdx = layout.entryForBoneName("RightLeg").auxiliaryIndex();
+        int propIdx = layout.entryForBoneName("custom_prop").auxiliaryIndex();
+
+        AnimationClip pre = new AnimationClip("pre_parallel0");
+        AnimationClip.BoneTracks hiddenProp = new AnimationClip.BoneTracks();
+        hiddenProp.scale(constantTrack(0.0D, 0.0D, 0.0D));
+        pre.boneTracks().put("custom_prop", hiddenProp);
+
+        AnimationClip sit = new AnimationClip("sit");
+        sit.playback(AnimationClip.Playback.HOLD_LAST_FRAME);
+        sit.duration(1.0F);
+        sit.boneTracks().put("RightLeg", rotation(0.0D, 0.0D, 80.0D));
+
+        AnimationClip hold = customSwordHold(30.0D);
+
+        AnimationClip passenger = new AnimationClip("passenger$minecraft:parrot");
+        passenger.playback(AnimationClip.Playback.REPEAT);
+        passenger.boneTracks().put("LeftArm", rotation(0.0D, 0.0D, -25.0D));
+
+        AnimationClip postMainClip = new AnimationClip("mounted_torso");
+        postMainClip.playback(AnimationClip.Playback.REPEAT);
+        postMainClip.boneTracks().put("DownBody", rotation(0.0D, 0.0D, 15.0D));
+        AnimationController.State postState = new AnimationController.State(
+                "default",
+                List.of(new AnimationController.AnimationReference("mounted_torso", "1")),
+                List.of(), List.of(), List.of(),
+                new AnimationController.BlendTransition(0.0F, List.of()), false);
+        AnimationController postMain = new AnimationController(
+                "player.post_main", "default",
+                Map.of("default", postState));
+
+        ParallelAnimationProgram program = new ParallelAnimationProgram(
+                geometry,
+                Map.of(pre.name(), pre, sit.name(), sit, hold.name(), hold,
+                        passenger.name(), passenger, postMainClip.name(), postMainClip),
+                Map.of(postMain.name(), postMain),
+                layout, 1.0F, 1.0F);
+
+        ParallelAnimationProgram.Frame mounted = program.sampleMountedAt(
+                0.2D, List.of("sit", hold.name(), passenger.name()), "sit", false,
+                new NeutralEnvironment(), new AnimationControllerProgram.RuntimeState());
+        assertTrue(mounted.replaceEpicFightPose());
+        assertEquals("mounted:sit", mounted.movementPoseKey());
+        assertFalse(mounted.hiddenBones().contains("custom_prop"));
+        assertFalse(mounted.replaceEpicFightAnchors()[propIdx]);
+        assertIdentity(mounted.heldItemDeltas()[propIdx]);
+        assertFalse(isIdentity(mounted.wholeModelDeltas()[rightLegIdx]));
+        assertFalse(isIdentity(mounted.wholeModelDeltas()[rightArmIdx]));
+        assertFalse(isIdentity(mounted.wholeModelDeltas()[leftArmIdx]));
+        assertFalse(isIdentity(mounted.wholeModelDeltas()[downBodyIdx]));
+        assertFalse(isIdentity(mounted.wholeModelDeltas()[propIdx]));
+
+        ParallelAnimationProgram.Frame horsebackAttack = program.sampleMountedAt(
+                0.2D, List.of("sit", hold.name(), passenger.name()), "sit", true,
+                new NeutralEnvironment(), new AnimationControllerProgram.RuntimeState());
+        assertFalse(horsebackAttack.replaceEpicFightPose());
+        assertTrue(horsebackAttack.replaceEpicFightAnchors()[propIdx]);
+        assertFalse(isIdentity(horsebackAttack.heldItemDeltas()[propIdx]));
+    }
+
+    @Test
+    void fullBodyStatesUnifyControllerAuxiliaryScalesAndOfficialSlotsWithoutPromotingGenericHumanoidControllers() {
+        assertTrue(ParallelAnimationProgram.keepsHeldItemControllerOutputs(
+                false, false, Set.of(InteractionHand.MAIN_HAND),
+                Set.of(), false, true));
+        assertFalse(ParallelAnimationProgram.keepsHeldItemControllerOutputs(
+                false, false, Set.of(InteractionHand.MAIN_HAND),
+                Set.of(), false, false));
+
+        GeometryDocument geometry = fullBodyHumanoidPropAndTailRig();
+        AuxiliaryBoneLayout layout = AuxiliaryBoneLayout.create(geometry);
+        int headIdx = layout.entryForBoneName("Head").auxiliaryIndex();
+        int rightArmIdx = layout.entryForBoneName("RightArm").auxiliaryIndex();
+        int tailIdx = layout.entryForBoneName("tail").auxiliaryIndex();
+
+        AnimationClip pre = new AnimationClip("pre_parallel0");
+        AnimationClip.BoneTracks hiddenTail = new AnimationClip.BoneTracks();
+        hiddenTail.scale(constantTrack(0.0D, 0.0D, 0.0D));
+        pre.boneTracks().put("tail", hiddenTail);
+
+        AnimationClip sit = new AnimationClip("sit");
+        sit.boneTracks().put("RightLeg", rotation(0.0D, 0.0D, 75.0D));
+
+        AnimationClip genericClip = new AnimationClip("generic_state");
+        genericClip.boneTracks().put("Head", rotation(0.0D, 0.0D, 50.0D));
+        AnimationClip.BoneTracks revealedTail = rotation(0.0D, 0.0D, 20.0D);
+        revealedTail.scale(constantTrack(1.0D, 1.0D, 1.0D));
+        genericClip.boneTracks().put("tail", revealedTail);
+
+        AnimationClip holdCtrlClip = new AnimationClip("ctrl_hold");
+        holdCtrlClip.boneTracks().put("RightArm", rotation(0.0D, 0.0D, 40.0D));
+
+        AnimationController genericCtrl = new AnimationController(
+                "player.extra_state", "default",
+                Map.of("default", new AnimationController.State(
+                        "default",
+                        List.of(new AnimationController.AnimationReference("generic_state", "1")),
+                        List.of(), List.of(), List.of(),
+                        new AnimationController.BlendTransition(0.0F, List.of()), false)));
+        AnimationController holdCtrl = new AnimationController(
+                "player.hold_mainhand", "default",
+                Map.of("default", new AnimationController.State(
+                        "default",
+                        List.of(new AnimationController.AnimationReference("ctrl_hold", "1")),
+                        List.of(), List.of(), List.of(),
+                        new AnimationController.BlendTransition(0.0F, List.of()), false)));
+
+        ParallelAnimationProgram program = new ParallelAnimationProgram(
+                geometry,
+                Map.of(pre.name(), pre, sit.name(), sit,
+                        genericClip.name(), genericClip, holdCtrlClip.name(), holdCtrlClip),
+                Map.of(genericCtrl.name(), genericCtrl, holdCtrl.name(), holdCtrl),
+                layout, 1.0F, 1.0F);
+
+        ParallelAnimationProgram.Frame frame = program.sampleMountedAt(
+                0.1D, List.of("sit"), "sit", false,
+                new NeutralEnvironment(), new AnimationControllerProgram.RuntimeState());
+        assertTrue(frame.replaceEpicFightPose());
+        assertFalse(frame.hiddenBones().contains("tail"));
+        assertMatrix(new Matrix4f().rotateZ((float) Math.toRadians(20.0D)),
+                frame.wholeModelDeltas()[tailIdx]);
+        assertIdentity(frame.parallelDeltas()[tailIdx]);
+        assertIdentity(frame.wholeModelDeltas()[headIdx]);
+        assertFalse(isIdentity(frame.wholeModelDeltas()[rightArmIdx]));
+    }
+
+    @Test
+    void rouletteMountedAndStationaryItemSwitchApplyCompleteOfficialHeadPostLayer() {
+        GeometryDocument unlockedGeo = headAndEar();
+        AnimationClip sitUnlocked = new AnimationClip("sit");
+        sitUnlocked.boneTracks().put("ear", rotation(0.0D, 0.0D, 15.0D));
+        AnimationClip rouletteUnlocked = new AnimationClip("extra0");
+        rouletteUnlocked.boneTracks().put("ear", rotation(0.0D, 0.0D, 15.0D));
+        AnimationClip idle = new AnimationClip("idle");
+        idle.boneTracks().put("ear", rotation(0.0D, 0.0D, 5.0D));
+        AnimationClip switchHold = new AnimationClip("hold_mainhand:sword");
+        switchHold.boneTracks().put("head", rotation(0.0D, 0.0D, 10.0D));
+
+        ParallelAnimationProgram unlockedProgram = new ParallelAnimationProgram(
+                unlockedGeo,
+                Map.of(sitUnlocked.name(), sitUnlocked,
+                        rouletteUnlocked.name(), rouletteUnlocked,
+                        idle.name(), idle, switchHold.name(), switchHold),
+                AuxiliaryBoneLayout.create(unlockedGeo), 1.0F, 1.0F);
+
+        NeutralEnvironment f5Camera = new NeutralEnvironment()
+                .query("ysm.head_pitch", -25.0D)
+                .query("ysm.head_yaw", 135.0D);
+        Matrix4f expectedCameraHead = new Matrix4f()
+                .rotateY((float) Math.toRadians(135.0D))
+                .rotateX((float) Math.toRadians(-25.0D));
+
+        ParallelAnimationProgram.Frame rouletteTrack = unlockedProgram.sampleAt(
+                0.0D, "extra0", 0.0D, f5Camera);
+        assertMatrix(expectedCameraHead, rouletteTrack.wholeModelDeltas()[0]);
+
+        ParallelAnimationProgram.Frame mountedTrack = unlockedProgram.sampleMountedAt(
+                0.0D, List.of("sit"), "sit", false, f5Camera,
+                new AnimationControllerProgram.RuntimeState());
+        assertMatrix(expectedCameraHead, mountedTrack.wholeModelDeltas()[0]);
+
+        ParallelAnimationProgram.Frame stationarySwitch = unlockedProgram.sampleItemSwitchAt(
+                0.0D, List.of("idle", switchHold.name()), "idle", null,
+                Set.of(InteractionHand.MAIN_HAND), Set.of(InteractionHand.MAIN_HAND),
+                f5Camera, new AnimationControllerProgram.RuntimeState());
+        Matrix4f expectedSwitchHead = new Matrix4f()
+                .rotateZ((float) Math.toRadians(10.0D))
+                .rotateY((float) Math.toRadians(135.0D))
+                .rotateX((float) Math.toRadians(-25.0D));
+        assertMatrix(expectedSwitchHead, stationarySwitch.wholeModelDeltas()[0]);
+
+        AnimationClip headLockedRoulette = new AnimationClip("extra0");
+        headLockedRoulette.boneTracks().put("head",
+                rotationExpression("ysm.head_pitch", "ysm.head_yaw", "0"));
+        AnimationClip headLockedSit = new AnimationClip("sit");
+        headLockedSit.boneTracks().put("head",
+                rotationExpression("ysm.head_pitch", "ysm.head_yaw", "0"));
+        ParallelAnimationProgram lockedProgram = new ParallelAnimationProgram(
+                unlockedGeo,
+                Map.of(headLockedRoulette.name(), headLockedRoulette,
+                        headLockedSit.name(), headLockedSit),
+                AuxiliaryBoneLayout.create(unlockedGeo), 1.0F, 1.0F);
+
+        assertIdentity(lockedProgram.sampleAt(
+                0.0D, "extra0", 0.0D, f5Camera).wholeModelDeltas()[0]);
+        assertIdentity(lockedProgram.sampleMountedAt(
+                0.0D, List.of("sit"), "sit", false, f5Camera,
+                new AnimationControllerProgram.RuntimeState()).wholeModelDeltas()[0]);
     }
 
     private static final class NeutralEnvironment implements ExpressionEngine.Environment {

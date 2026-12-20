@@ -3,8 +3,11 @@ package net.okitsu.ysmepicfightcompat.animation;
 import net.minecraft.client.Minecraft;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.animal.Pig;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.vehicle.Boat;
 import net.minecraft.world.item.ItemStack;
 import net.okitsu.ysmepicfightcompat.CompatMod;
 import net.okitsu.ysmepicfightcompat.config.ClientPreferences;
@@ -64,6 +67,13 @@ public final class ParallelAnimationProgram {
     private static final double ITEM_SWITCH_EXIT_BLEND_SECONDS = 3.0D / 20.0D;
     private static final Set<String> WHOLE_MODEL_MOUNTED_STATES = Set.of(
             "boat", "ride_pig", "ride", "sit");
+    private static final Set<String> MAIN_STATE_CLIP_NAMES = Set.of(
+            "idle", "new_idle_empty", "walk", "run", "sneak", "sneaking",
+            "jump", "swim", "swim_stand", "climb", "climbing",
+            "ladder_up", "ladder_down", "ladder_stillness",
+            "fly", "elytra_fly", "crawl", "crawling", "lie",
+            "boat", "ride_pig", "ride", "sit",
+            "death", "riptide", "sleep", "attacked");
     private static final Set<String> SCRIPT_WORLD_CONTROLLERS = Set.of(
             "player.main", "player.pre_main", "player.post_main",
             "player.hold_mainhand", "player.hold_offhand", "player.pre_hold", "player.post_hold",
@@ -188,6 +198,21 @@ public final class ParallelAnimationProgram {
         private String key() {
             return modAnimation == null ? movement.configKey() + ':' + active.name()
                     : "mod:" + modAnimation.name() + ':' + active.name();
+        }
+    }
+
+    private record MountedPose(String primaryClip,
+                               @Nullable AutomaticAnimationSelector.ActiveClip main) {
+        private String key() {
+            return "mounted:" + primaryClip;
+        }
+    }
+
+    private record RoulettePose(ClipProgram program, float localTime,
+                                @Nullable AutomaticAnimationSelector.ActiveClip main,
+                                long generation) {
+        private String key() {
+            return "roulette:" + program.clip().name() + ':' + generation;
         }
     }
 
@@ -541,6 +566,7 @@ public final class ParallelAnimationProgram {
     private final AnimationControllerProgram controllerProgram;
     private final Map<String, Set<InteractionHand>> heldItemControllerHands;
     private final boolean authoredSwingControllerSound;
+    private final boolean hasVehicleController;
     private final float horizontalScale;
     private final float verticalScale;
     private final Map<LivingEntity, RenderContextState<RuntimeState>> states = new WeakHashMap<>();
@@ -632,6 +658,9 @@ public final class ParallelAnimationProgram {
                     .filter(name -> !holdControllerHands(name).isEmpty())
                     .forEach(heldItemControllers::add);
         }
+        hasVehicleController = controllers != null && controllers.keySet().stream()
+                .map(ParallelAnimationProgram::normalize)
+                .anyMatch(name -> slot(name, "vehicle"));
         authoredSwingControllerSound = authoredSwingControllerSound(
                 controllers, heldItemControllers, animations);
         controllerProgram = new AnimationControllerProgram(
@@ -954,15 +983,183 @@ public final class ParallelAnimationProgram {
                         entity, hand, selectorState));
     }
 
+    /** Whether an active roulette animation currently owns the complete YSM body pose. */
+    public boolean rouletteOwnsPose(LivingEntity entity, float partialTick,
+                                    boolean renderingInInventory) {
+        OfficialRoamingVariables.RouletteState roulette =
+                OfficialRoamingVariables.rouletteState(entity);
+        if (!roulette.playing() || replacesBodyPose(entity)) {
+            return false;
+        }
+        ClipProgram program = rouletteClip(roulette.animationName());
+        if (!hasPoseableBone(program)) {
+            return false;
+        }
+        RuntimeState state = stateFor(entity, renderingInInventory);
+        double elapsed = 0.0D;
+        if (state != null && !rouletteTimelineChanged(
+                state.rouletteAnimation, state.rouletteGeneration, roulette)) {
+            double sampledNow = (entity.tickCount + partialTick) / 20.0D;
+            double now = stableSampleTime(entity.tickCount, sampledNow,
+                    state.lastTickCount, state.lastNow);
+            elapsed = Math.max(0.0D, now - state.rouletteStartedAt);
+        }
+        return rouletteTime(program, elapsed) >= 0.0F;
+    }
+
+    /** Whether a mounted/sitting YSM state currently owns the complete YSM body pose. */
+    public boolean mountedOwnsPose(LivingEntity entity, boolean renderingInInventory) {
+        if (!entity.isPassenger() || !SubEntityRenderPolicy.usesYsmVehicleForRider(entity)
+                || replacesBodyPose(entity)) {
+            return false;
+        }
+        RuntimeState state = stateFor(entity, renderingInInventory);
+        if (state != null && state.publishedScratch != null
+                && state.publishedScratch.frameMounted != null) {
+            return true;
+        }
+        boolean hiddenMain = state != null && isHiddenScriptSlot(state, "player.main");
+        boolean hiddenVehicle = state != null && isHiddenScriptSlot(state, "player.vehicle");
+        Entity vehicle = entity.getVehicle();
+        if (!hiddenMain) {
+            String mainCandidate = mountedMainCandidate(entity, vehicle);
+            if (mainCandidate != null && hasPoseableBone(automaticClips.get(mainCandidate))) {
+                return true;
+            }
+        }
+        if (!hiddenVehicle) {
+            String vehicleClip = automaticSelector.vehicleClip(vehicle);
+            if (vehicleClip != null && hasPoseableBone(automaticClips.get(vehicleClip))) {
+                return true;
+            }
+            if (state != null) {
+                MolangScriptRuntime.Output scriptVehicle = state.scriptOutputs.entrySet().stream()
+                        .filter(entry -> channelKey(entry.getKey()).equals("player.vehicle"))
+                        .map(Map.Entry::getValue)
+                        .findFirst().orElse(null);
+                if (scriptVehicle != null && scriptVehicle.overridden() && scriptVehicle.visible()
+                        && hasPoseableBone(scriptClips.get(scriptVehicle.name()))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isHiddenScriptSlot(RuntimeState state, String channel) {
+        return state.scriptOutputs.entrySet().stream()
+                .anyMatch(entry -> channelKey(entry.getKey()).equals(channel)
+                        && entry.getValue().overridden() && !entry.getValue().visible());
+    }
+
+    @Nullable
+    private String mountedMainCandidate(LivingEntity entity, @Nullable Entity vehicle) {
+        if (entity.isDeadOrDying() || entity.isAutoSpinAttack() || entity.isSleeping()) {
+            return null;
+        }
+        String[] candidates = vehicle instanceof Boat
+                ? new String[]{"boat", "ride", "sit"}
+                : vehicle instanceof Pig
+                ? new String[]{"ride_pig", "ride", "sit"}
+                : new String[]{"ride", "sit"};
+        for (String candidate : candidates) {
+            if (automaticClips.containsKey(candidate)) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    private static boolean hasPoseableBone(@Nullable ClipProgram program) {
+        return program != null && program.bones().stream()
+                .anyMatch(bone -> bone.auxiliaryIndex() >= 0);
+    }
+
+    @Nullable
+    private MountedPose resolveMountedPose(
+            List<AutomaticAnimationSelector.ActiveClip> automatic,
+            List<AnimationControllerProgram.ActiveAnimation> controlled,
+            @Nullable AutomaticAnimationSelector.ActiveClip main,
+            Map<String, MolangScriptRuntime.Output> scriptOutputs) {
+        String primary = null;
+        for (AutomaticAnimationSelector.ActiveClip active : automatic) {
+            if (!isWholeModelMountedClip(active.name())) {
+                continue;
+            }
+            ClipProgram program = automaticClips.get(active.name());
+            if (program != null && movementTime(program, active.elapsed()) >= 0.0F
+                    && hasPoseableBone(program)) {
+                primary = active.name();
+            }
+        }
+        if (primary == null) {
+            for (AnimationControllerProgram.ActiveAnimation active : controlled) {
+                if (!slot(normalize(active.controllerName()), "vehicle")
+                        || !emitsControllerOutputs(active.weight())) {
+                    continue;
+                }
+                ClipProgram program = active.instanceKey().startsWith("script/")
+                        ? scriptClips.get(active.name())
+                        : controllerClips.get(active.name());
+                if (program != null && hasPoseableBone(program)) {
+                    primary = "controller:" + active.name();
+                } else if (active.instanceKey().startsWith("script/") && active.name().isEmpty()) {
+                    primary = "controller:empty";
+                }
+            }
+        }
+        if (primary == null && !scriptOutputs.isEmpty()) {
+            MolangScriptRuntime.Output scriptVehicle = scriptOutputs.entrySet().stream()
+                    .filter(entry -> channelKey(entry.getKey()).equals("player.vehicle"))
+                    .map(Map.Entry::getValue)
+                    .findFirst().orElse(null);
+            if (scriptVehicle != null && scriptVehicle.overridden() && scriptVehicle.visible()) {
+                if (hasPoseableBone(scriptClips.get(scriptVehicle.name()))) {
+                    primary = "script:" + scriptVehicle.name();
+                } else if (scriptVehicle.name().isEmpty() && scriptVehicle.transition() != null) {
+                    primary = "script:empty";
+                }
+            }
+        }
+        return primary == null ? null : new MountedPose(primary, main);
+    }
+
+    @Nullable
+    private static AutomaticAnimationSelector.ActiveClip inferredMainClip(
+            List<AutomaticAnimationSelector.ActiveClip> automatic,
+            Map<String, String> automaticChannels) {
+        if (!automaticChannels.isEmpty()) {
+            for (AutomaticAnimationSelector.ActiveClip active : automatic) {
+                String channel = automaticChannels.get(active.name());
+                if (channel != null && channelKey(channel).equals("player.main")) {
+                    return active;
+                }
+            }
+        }
+        for (AutomaticAnimationSelector.ActiveClip active : automatic) {
+            if (isMainStateClipName(active.name())) {
+                return active;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isMainStateClipName(String name) {
+        if (name == null || name.isEmpty()) {
+            return false;
+        }
+        String normalized = normalize(name);
+        return MAIN_STATE_CLIP_NAMES.contains(normalized)
+                || ModAnimationClips.type(normalized) != null;
+    }
+
     /** Uses the same native state, clip availability and owner preference as body sampling. */
     public boolean modAnimationOwnsPose(LivingEntity entity, float partialTick) {
         RuntimeState state = stateFor(entity, false);
-        boolean hiddenMain = state != null && state.scriptOutputs.entrySet().stream()
-                .anyMatch(entry -> channelKey(entry.getKey()).equals("player.main")
-                        && entry.getValue().overridden() && !entry.getValue().visible());
+        boolean hiddenMain = state != null && isHiddenScriptSlot(state, "player.main");
         return configuredModAnimation(entity, partialTick) != null
                 && !hiddenMain && !replacesBodyPose(entity)
-                && !OfficialRoamingVariables.rouletteState(entity).playing();
+                && !rouletteOwnsPose(entity, partialTick, false);
     }
 
     @Nullable
@@ -975,9 +1172,8 @@ public final class ParallelAnimationProgram {
     }
 
     boolean supportsModAnimation(String clipName) {
-        ClipProgram program = automaticClips.get(clipName);
-        return ModAnimationClips.type(clipName) != null && program != null
-                && program.bones().stream().anyMatch(bone -> bone.auxiliaryIndex() >= 0);
+        return ModAnimationClips.type(clipName) != null
+                && hasPoseableBone(automaticClips.get(clipName));
     }
 
     public Frame sample(LivingEntity entity, float partialTick, boolean firstPerson) {
@@ -1118,6 +1314,14 @@ public final class ParallelAnimationProgram {
         double rouletteElapsed = state.rouletteElapsed(roulette, now);
         state.selectRouletteClip(rouletteClip);
         state.reportRoulette(entity, roulette, rouletteClip != null);
+        float activeRouletteTime = rouletteClip != null && rouletteElapsed >= 0.0D
+                ? rouletteTime(rouletteClip, rouletteElapsed) : -1.0F;
+        if (epicFightActionActive && rouletteClip != null && activeRouletteTime >= 0.0F) {
+            state.silenceTimeline(rouletteClip.clip().name(), activeRouletteTime);
+        }
+        ClipProgram effectiveRouletteClip = epicFightActionActive ? null : rouletteClip;
+        boolean activePoseableRoulette = effectiveRouletteClip != null
+                && activeRouletteTime >= 0.0F && hasPoseableBone(effectiveRouletteClip);
         state.restrictFullBodyHands(enabledReplacementHands);
         state.environment.renderingContext(preview, false, false);
         state.environment.update(stablePartialTick, firstPerson, deltaTime);
@@ -1143,16 +1347,30 @@ public final class ParallelAnimationProgram {
                 || now - state.fullBodySwingState.playback.startedAt()
                 <= state.fullBodySwingState.playback.duration()));
         boolean builtinItemSwitch = !epicFightActionActive && selected.modAnimation() == null
-                && rouletteClip == null
+                && !activePoseableRoulette
                 && !builtinBodyAction && selected.main() != null
                 && (state.itemSwitchState.hasPotential(enabledItemAnimationHands, now)
                 || selected.heldItemChanges().stream().anyMatch(enabledItemAnimationHands::contains));
+        boolean builtinMovement = !builtinBodyAction && (selected.modAnimation() != null
+                || !epicFightActionActive && !activePoseableRoulette
+                && selected.main() != null && selected.movement() != null
+                && ClientMovementAnimationPreferences.usesYsm(entity, modelId, selected.movement()));
+        boolean builtinMounted = !epicFightActionActive && !builtinBodyAction
+                && !activePoseableRoulette && !builtinMovement
+                && (selected.clips().stream().anyMatch(active ->
+                isWholeModelMountedClip(active.name())
+                        && hasPoseableBone(automaticClips.get(active.name())))
+                || entity.isPassenger() && ysmVehicle && hasVehicleController);
+        boolean builtinFullBodyHold = (builtinMovement || builtinMounted
+                || !builtinBodyAction && activePoseableRoulette)
+                && !(builtinMovement && stowsItemsDuringYsmRun(
+                selected.movement(), selected.modAnimation(), fastRunToolsOnBack));
         if (state.scripts.controllers().stream().anyMatch(controllerProgram::hasBuiltinController)) {
             controllerProgram.prepareBuiltins(now, state.environment, state.controllerState,
                     name -> controllerOutputsEnabled(name, activeReplacementHands,
-                            enabledItemAnimationHands, builtinItemSwitch),
+                            enabledItemAnimationHands, builtinItemSwitch, builtinFullBodyHold),
                     name -> legacyControllerOutputsEnabled(name, activeReplacementHands,
-                            enabledItemAnimationHands, builtinItemSwitch));
+                            enabledItemAnimationHands, builtinItemSwitch, false));
         }
         state.scratch.automaticChannels = controllerProgram.hasBuiltinControllers()
                 || layout.rigBindings().hasAuthoredBranches()
@@ -1172,12 +1390,18 @@ public final class ParallelAnimationProgram {
                 selectedAutomatic);
         boolean itemSwitchBlocked = epicFightActionActive || selected.modAnimation() != null
                 || !fullBodyHands.isEmpty()
-                || fullBodyEnding != null || rouletteClip != null;
+                || fullBodyEnding != null || activePoseableRoulette;
         observeItemSwitchEdges(selected.clips(), selected.heldItemChanges(), now,
                 itemSwitchBlocked, state.itemSwitchState);
+        RoulettePose roulettePose = !epicFightActionActive
+                && fullBodyHands.isEmpty() && fullBodyEnding == null
+                && activePoseableRoulette
+                ? new RoulettePose(effectiveRouletteClip, activeRouletteTime,
+                selected.main(), roulette.generation())
+                : null;
         MovementPose movementPose = !epicFightActionActive
                 && fullBodyHands.isEmpty() && fullBodyEnding == null
-                && rouletteClip == null
+                && roulettePose == null
                 && selected.main() != null && selected.movement() != null
                 && ClientMovementAnimationPreferences.usesYsm(
                 entity, modelId, selected.movement())
@@ -1185,7 +1409,7 @@ public final class ParallelAnimationProgram {
         // Parkour bridges may mark these same native motions as Epic Fight actions.
         // This only replaces the displayed mesh, never the gameplay armature.
         if (selected.modAnimation() != null && selected.main() != null
-                && fullBodyHands.isEmpty() && fullBodyEnding == null && rouletteClip == null) {
+                && fullBodyHands.isEmpty() && fullBodyEnding == null && roulettePose == null) {
             movementPose = new MovementPose(selected.main(), null, selected.modAnimation());
         }
         MovementItemRenderPolicy itemRenderPolicy = movementItemRenderPolicy(
@@ -1204,20 +1428,38 @@ public final class ParallelAnimationProgram {
         boolean prospectiveItemSwitch = !itemSwitchBlocked && selected.main() != null
                 && state.itemSwitchState.hasPotential(
                 enabledItemAnimationHands, now);
+        boolean prelimMounted = !epicFightActionActive
+                && fullBodyHands.isEmpty() && fullBodyEnding == null
+                && roulettePose == null && movementPose == null
+                && (resolveMountedPose(selectedAutomatic, List.of(),
+                selected.main(), state.scriptOutputs) != null
+                || entity.isPassenger() && ysmVehicle && hasVehicleController);
+        boolean prelimFullBodyHold = (movementPose != null || prelimMounted || roulettePose != null)
+                && !itemRenderPolicy.suppressHeldItemPose();
         AnimationControllerProgram.Selection controllerSelection =
                 controllerProgram.selectObserved(
                         now, state.environment, state.controllerState,
                         name -> controllerOutputsEnabled(
                                 name, activeReplacementHands,
                                 enabledItemAnimationHands,
-                                prospectiveItemSwitch),
+                                prospectiveItemSwitch, prelimFullBodyHold),
                         name -> legacyControllerOutputsEnabled(
                                 name, activeReplacementHands,
                                 enabledItemAnimationHands,
-                                prospectiveItemSwitch));
+                                prospectiveItemSwitch, false));
+        final MountedPose mountedPose = !epicFightActionActive
+                && fullBodyHands.isEmpty() && fullBodyEnding == null
+                && roulettePose == null && movementPose == null
+                ? resolveMountedPose(selectedAutomatic,
+                controllerSelection.outputActive(), selected.main(), state.scriptOutputs)
+                : null;
+        final boolean ysmFullBodyActive = movementPose != null
+                || mountedPose != null || roulettePose != null;
+        final boolean ysmFullBodyHold = ysmFullBodyActive
+                && !itemRenderPolicy.suppressHeldItemPose();
         state.enabledScriptOutputs = state.scriptOutputs.keySet().stream()
                 .filter(name -> controllerOutputsEnabled(name, activeReplacementHands,
-                        enabledItemAnimationHands, prospectiveItemSwitch))
+                        enabledItemAnimationHands, prospectiveItemSwitch, ysmFullBodyHold))
                 .collect(java.util.stream.Collectors.toUnmodifiableSet());
         controllerSelection = mergeScriptControllers(controllerSelection, state.scriptOutputs,
                 state.enabledScriptOutputs::contains);
@@ -1229,25 +1471,27 @@ public final class ParallelAnimationProgram {
         HoldClipSelection holdSelection =
                 filterInactiveOrdinaryHoldClips(
                         entity, selectedAutomatic, itemSwitchPose,
-                        movementPose != null, itemRenderPolicy.suppressHeldItemPose());
+                        ysmFullBodyActive, itemRenderPolicy.suppressHeldItemPose());
         List<AutomaticAnimationSelector.ActiveClip> automatic = holdSelection.clips();
         state.scratch.authoredOnlyHoldClips = holdSelection.authoredOnlyClips();
         LinkedHashSet<String> authoredOnlyControllers = new LinkedHashSet<>();
         controllerSelection.outputActive().stream()
                 .map(AnimationControllerProgram.ActiveAnimation::controllerName)
                 .filter(name -> !legacyControllerOutputsEnabled(name, activeReplacementHands,
-                        enabledItemAnimationHands, prospectiveItemSwitch))
+                        enabledItemAnimationHands, prospectiveItemSwitch, ysmFullBodyHold))
                 .map(ParallelAnimationProgram::channelKey)
                 .forEach(authoredOnlyControllers::add);
         state.enabledScriptOutputs.stream()
                 .filter(name -> !legacyControllerOutputsEnabled(name, activeReplacementHands,
-                        enabledItemAnimationHands, prospectiveItemSwitch))
+                        enabledItemAnimationHands, prospectiveItemSwitch, ysmFullBodyHold))
                 .map(ParallelAnimationProgram::channelKey)
                 .forEach(authoredOnlyControllers::add);
         state.scratch.authoredOnlyControllerOutputs = Set.copyOf(authoredOnlyControllers);
         state.prepareAutomaticTimelines(automatic, automaticSelector.names());
         state.environment.fullBodyReferenceYaw(
-                movementPose == null && itemSwitchPose == null ? null : epicModelYaw);
+                movementPose == null && itemSwitchPose == null
+                        && mountedPose == null && roulettePose == null
+                        ? null : epicModelYaw);
         List<AnimationControllerProgram.ActiveAnimation> controlled =
                 controllerSelection.outputActive();
         state.attackSoundRouteHands = attackSoundRouteHands(
@@ -1261,14 +1505,15 @@ public final class ParallelAnimationProgram {
         synchronizeSuppressedScriptTimelines(state, builtInSelection,
                 controllerSelection, elapsed);
         collectCompletedEvaluation(state);
-        boolean mountedFullBody = automatic.stream()
-                .anyMatch(active -> isWholeModelMountedClip(active.name()));
+        boolean mountedFullBody = mountedPose != null;
+        boolean rouletteFullBody = roulettePose != null;
         boolean currentFullBodyOwner = !fullBodyHands.isEmpty()
                 || fullBodyEnding != null || movementPose != null
-                || itemSwitchPose != null || mountedFullBody;
+                || itemSwitchPose != null || mountedFullBody || rouletteFullBody;
         boolean leavingPublishedFullBody = state.publishedFrame != null
                 && state.publishedFrame.replaceEpicFightPose()
                 && !currentFullBodyOwner;
+        ClipProgram passiveRouletteClip = roulettePose == null ? effectiveRouletteClip : null;
         boolean workerEligible = !preview && entity != Minecraft.getInstance().player
                 && !freshContext
                 && scriptSources.isEmpty()
@@ -1276,26 +1521,27 @@ public final class ParallelAnimationProgram {
                 && !state.environment.hasTypedVariables()
                 && !epicFightActionActive
                 && !mountedFullBody
+                && !rouletteFullBody
                 && !leavingPublishedFullBody
                 && customFullBodyHands(automatic).isEmpty()
                 && fullBodyEnding == null
                 && movementPose == null
                 && itemSwitchPose == null
-                && asyncSafe(automatic, controlled, rouletteClip);
+                && asyncSafe(automatic, controlled, passiveRouletteClip);
         if (!workerEligible) {
             discardPendingEvaluation(state);
             evaluate(elapsed, automatic, controlled, fullBodyEnding, movementPose,
-                    itemRenderPolicy, itemSwitchPose,
-                    rouletteClip, rouletteElapsed,
-                    state.environment, state, state.scratch);
+                    itemRenderPolicy, itemSwitchPose, mountedPose, roulettePose,
+                    passiveRouletteClip, activeRouletteTime,
+                    state.environment, state, state.scratch, state.scriptOutputs);
             state.publishedFrame = frame(state.scratch);
             state.publishedScratch = state.scratch;
         } else {
-            fireActiveTimelines(elapsed, automatic, controlled, rouletteClip,
+            fireActiveTimelines(elapsed, automatic, controlled, passiveRouletteClip,
                     rouletteElapsed, state.environment, state);
             if (state.publishedFrame == null) {
                 evaluate(elapsed, automatic, controlled, null, null, null,
-                        rouletteClip, rouletteElapsed,
+                        passiveRouletteClip, rouletteElapsed,
                         state.environment, null, state.scratch);
                 state.publishedFrame = frame(state.scratch);
                 state.publishedScratch = state.scratch;
@@ -1304,7 +1550,7 @@ public final class ParallelAnimationProgram {
             if (state.pendingEvaluation == null
                     && now + 1.0E-6D >= state.lastScheduledAt + interval) {
                 scheduleEvaluation(state, elapsed, automatic, controlled,
-                        rouletteClip, rouletteElapsed, now);
+                        passiveRouletteClip, rouletteElapsed, now);
             }
         }
         if (!preview && rouletteClip != null
@@ -1768,6 +2014,17 @@ public final class ParallelAnimationProgram {
             ExpressionEngine.Environment environment, MolangScriptRuntime scripts,
             AnimationControllerProgram.RuntimeState controllerState,
             boolean movementEnabled, boolean naturalLadderRequested) {
+        return sampleScriptControllersAt(now, selected, null, 0.0D,
+                environment, scripts, controllerState, movementEnabled,
+                naturalLadderRequested);
+    }
+
+    Frame sampleScriptControllersAt(double now,
+            AutomaticAnimationSelector.Selection selected,
+            @Nullable String rouletteAnimation, double rouletteElapsed,
+            ExpressionEngine.Environment environment, MolangScriptRuntime scripts,
+            AnimationControllerProgram.RuntimeState controllerState,
+            boolean movementEnabled, boolean naturalLadderRequested) {
         scripts.frame(now, environment);
         if (scripts.controllers().stream().anyMatch(controllerProgram::hasBuiltinController)) {
             controllerProgram.prepareBuiltins(now, environment, controllerState, ignored -> true);
@@ -1780,17 +2037,29 @@ public final class ParallelAnimationProgram {
         AnimationControllerProgram.Selection controlled = mergeScriptControllers(
                 controllerProgram.selectObserved(now, environment, controllerState, ignored -> true),
                 outputs, ignored -> true);
-        MovementPose movement = movementEnabled && selected.main() != null
+        ClipProgram roulette = rouletteClip(rouletteAnimation);
+        float localRouletteTime = roulette != null && rouletteElapsed >= 0.0D
+                ? rouletteTime(roulette, rouletteElapsed) : -1.0F;
+        boolean poseableRoulette = localRouletteTime >= 0.0F && hasPoseableBone(roulette);
+        RoulettePose roulettePose = poseableRoulette
+                ? new RoulettePose(roulette, localRouletteTime, selected.main(), 0L)
+                : null;
+        MovementPose movement = roulettePose == null && movementEnabled && selected.main() != null
                 && selected.movement() != null
                 ? new MovementPose(selected.main(), selected.movement()) : null;
+        MountedPose mounted = roulettePose == null && movement == null
+                ? resolveMountedPose(selected.clips(), controlled.outputActive(),
+                selected.main(), outputs)
+                : null;
         ClipProgram main = movement == null ? null : automaticProgram(movement.active().name());
         MovementItemRenderPolicy ladder = naturalLadderRequested && movement != null
                 && main != null && main.authoredLeftArmPose()
                 && isDedicatedLadderClip(movement.movement(), movement.active().name())
                 ? new MovementItemRenderPolicy(true, true, Set.of(), Set.of()) : MovementItemRenderPolicy.NONE;
         evaluate(now, selected.clips(), controlled.outputActive(), null, movement,
-                ladder, null, null, 0.0D, environment,
-                null, testScratch, outputs);
+                ladder, null, mounted, roulettePose,
+                poseableRoulette ? null : roulette, localRouletteTime,
+                environment, null, testScratch, outputs);
         return frame(testScratch);
     }
 
@@ -1945,8 +2214,16 @@ public final class ParallelAnimationProgram {
             String controllerName, Set<InteractionHand> replacementHands,
             Set<InteractionHand> itemAnimationHands,
             boolean itemSwitchActive) {
+        return controllerOutputsEnabled(controllerName, replacementHands,
+                itemAnimationHands, itemSwitchActive, false);
+    }
+
+    private boolean controllerOutputsEnabled(
+            String controllerName, Set<InteractionHand> replacementHands,
+            Set<InteractionHand> itemAnimationHands,
+            boolean itemSwitchActive, boolean ysmFullBodyActive) {
         return legacyControllerOutputsEnabled(controllerName, replacementHands,
-                itemAnimationHands, itemSwitchActive)
+                itemAnimationHands, itemSwitchActive, ysmFullBodyActive)
                 || layout.rigBindings().hasAuthoredBranches()
                 && !heldItemControllerHands.containsKey(normalize(controllerName))
                 && !ControllerOrder.dynamic(controllerName)
@@ -1957,6 +2234,14 @@ public final class ParallelAnimationProgram {
             String controllerName, Set<InteractionHand> replacementHands,
             Set<InteractionHand> itemAnimationHands,
             boolean itemSwitchActive) {
+        return legacyControllerOutputsEnabled(controllerName, replacementHands,
+                itemAnimationHands, itemSwitchActive, false);
+    }
+
+    private boolean legacyControllerOutputsEnabled(
+            String controllerName, Set<InteractionHand> replacementHands,
+            Set<InteractionHand> itemAnimationHands,
+            boolean itemSwitchActive, boolean ysmFullBodyActive) {
         Set<InteractionHand> customHands =
                 heldItemControllerHands.get(normalize(controllerName));
         boolean customEnabled = customHands != null
@@ -1966,7 +2251,7 @@ public final class ParallelAnimationProgram {
         Set<InteractionHand> holdHands = ControllerOrder.dynamic(controllerName)
                 ? Set.of() : holdControllerHands(controllerName);
         return keepsHeldItemControllerOutputs(customHands != null, customEnabled,
-                holdHands, itemAnimationHands, itemSwitchActive);
+                holdHands, itemAnimationHands, itemSwitchActive, ysmFullBodyActive);
     }
 
     static boolean keepsHeldItemControllerOutputs(
@@ -1974,8 +2259,18 @@ public final class ParallelAnimationProgram {
             Set<InteractionHand> holdHands,
             Set<InteractionHand> itemAnimationHands,
             boolean itemSwitchActive) {
+        return keepsHeldItemControllerOutputs(customController, customEnabled,
+                holdHands, itemAnimationHands, itemSwitchActive, false);
+    }
+
+    static boolean keepsHeldItemControllerOutputs(
+            boolean customController, boolean customEnabled,
+            Set<InteractionHand> holdHands,
+            Set<InteractionHand> itemAnimationHands,
+            boolean itemSwitchActive,
+            boolean ysmFullBodyActive) {
         if (!holdHands.isEmpty()) {
-            return customEnabled || itemSwitchActive
+            return customEnabled || ysmFullBodyActive || itemSwitchActive
                     && holdHands.stream().anyMatch(itemAnimationHands::contains);
         }
         return !customController || customEnabled;
@@ -2305,6 +2600,74 @@ public final class ParallelAnimationProgram {
         return frame(testScratch);
     }
 
+    Frame sampleRouletteAt(
+            double now, List<String> animationNames, @Nullable String mainAnimation,
+            String rouletteAnimation, double rouletteElapsed,
+            boolean epicFightActionActive,
+            ExpressionEngine.Environment environment,
+            AnimationControllerProgram.RuntimeState controllerState) {
+        List<AutomaticAnimationSelector.ActiveClip> automatic = animationNames.stream()
+                .map(ParallelAnimationProgram::normalize)
+                .map(name -> new AutomaticAnimationSelector.ActiveClip(name, now, false))
+                .toList();
+        AutomaticAnimationSelector.ActiveClip main = mainAnimation == null ? null
+                : automatic.stream()
+                .filter(active -> active.name().equals(normalize(mainAnimation)))
+                .findFirst().orElse(null);
+        testScratch.automaticChannels = main == null ? Map.of()
+                : automaticChannels(new AutomaticAnimationSelector.Selection(
+                automatic, main, null, Set.of()));
+        ClipProgram roulette = epicFightActionActive
+                ? null : rouletteClip(rouletteAnimation);
+        boolean activeRoulette = roulette != null && rouletteElapsed >= 0.0D
+                && rouletteTime(roulette, rouletteElapsed) >= 0.0F
+                && hasPoseableBone(roulette);
+        List<AnimationControllerProgram.ActiveAnimation> controlled =
+                controllerProgram.selectObserved(now, environment, controllerState,
+                        name -> controllerOutputsEnabled(name, Set.of(), Set.of(),
+                                false, activeRoulette),
+                        name -> legacyControllerOutputsEnabled(name, Set.of(), Set.of(),
+                                false, false))
+                .outputActive();
+        evaluate(now, automatic, controlled, null, null,
+                MovementItemRenderPolicy.NONE, null, roulette, rouletteElapsed,
+                environment, null, testScratch);
+        return frame(testScratch);
+    }
+
+    Frame sampleMountedAt(
+            double now, List<String> animationNames, @Nullable String mainAnimation,
+            boolean epicFightActionActive,
+            ExpressionEngine.Environment environment,
+            AnimationControllerProgram.RuntimeState controllerState) {
+        List<AutomaticAnimationSelector.ActiveClip> automatic = animationNames.stream()
+                .map(ParallelAnimationProgram::normalize)
+                .map(name -> new AutomaticAnimationSelector.ActiveClip(name, now, false))
+                .toList();
+        AutomaticAnimationSelector.ActiveClip main = mainAnimation == null ? null
+                : automatic.stream()
+                .filter(active -> active.name().equals(normalize(mainAnimation)))
+                .findFirst().orElse(null);
+        testScratch.automaticChannels = main == null ? Map.of()
+                : automaticChannels(new AutomaticAnimationSelector.Selection(
+                automatic, main, null, Set.of()));
+        boolean mountedActive = !epicFightActionActive && (hasVehicleController
+                || resolveMountedPose(automatic, List.of(), main, Map.of()) != null);
+        List<AnimationControllerProgram.ActiveAnimation> controlled =
+                controllerProgram.selectObserved(now, environment, controllerState,
+                        name -> controllerOutputsEnabled(name, Set.of(), Set.of(),
+                                false, mountedActive),
+                        name -> legacyControllerOutputsEnabled(name, Set.of(), Set.of(),
+                                false, false))
+                .outputActive();
+        MountedPose mounted = epicFightActionActive ? null
+                : resolveMountedPose(automatic, controlled, main, Map.of());
+        evaluate(now, automatic, controlled, null, null,
+                MovementItemRenderPolicy.NONE, null, mounted, null, null, -1.0F,
+                environment, null, testScratch, Map.of());
+        return frame(testScratch);
+    }
+
     float itemSwitchDuration(String animationName) {
         ClipProgram program = automaticClips.get(normalize(animationName));
         return program == null ? 0.0F : program.itemSwitchDuration();
@@ -2485,6 +2848,38 @@ public final class ParallelAnimationProgram {
                           ExpressionEngine.Environment environment,
                           RuntimeState runtimeState, EvaluationScratch scratch,
                           Map<String, MolangScriptRuntime.Output> scriptOutputs) {
+        AutomaticAnimationSelector.ActiveClip inferredMain =
+                inferredMainClip(automatic, scratch.automaticChannels);
+        float localRouletteTime = rouletteClip != null && rouletteElapsed >= 0.0D
+                ? rouletteTime(rouletteClip, rouletteElapsed) : -1.0F;
+        boolean poseableRoulette = localRouletteTime >= 0.0F
+                && hasPoseableBone(rouletteClip);
+        RoulettePose roulettePose = poseableRoulette
+                ? new RoulettePose(rouletteClip, localRouletteTime, inferredMain, 0L)
+                : null;
+        MountedPose mountedPose = roulettePose == null && movementPose == null
+                ? resolveMountedPose(automatic, controlled, inferredMain, scriptOutputs)
+                : null;
+        evaluate(elapsed, automatic, controlled, fullBodyEnding, movementPose,
+                itemRenderPolicy, itemSwitchPose, mountedPose, roulettePose,
+                poseableRoulette ? null : rouletteClip, localRouletteTime,
+                environment, runtimeState, scratch, scriptOutputs);
+    }
+
+    private void evaluate(double elapsed,
+                          List<AutomaticAnimationSelector.ActiveClip> automatic,
+                          List<AnimationControllerProgram.ActiveAnimation> controlled,
+                          @Nullable FullBodyEnding fullBodyEnding,
+                          @Nullable MovementPose movementPose,
+                          MovementItemRenderPolicy itemRenderPolicy,
+                          @Nullable ItemSwitchPose itemSwitchPose,
+                          @Nullable MountedPose mountedPose,
+                          @Nullable RoulettePose roulettePose,
+                          @Nullable ClipProgram passiveRouletteClip,
+                          float passiveRouletteTime,
+                          ExpressionEngine.Environment environment,
+                          RuntimeState runtimeState, EvaluationScratch scratch,
+                          Map<String, MolangScriptRuntime.Output> scriptOutputs) {
         resetScratch(scratch);
         scratch.scriptOutputs = scriptOutputs;
         scratch.sampledScriptTransitions.clear();
@@ -2492,8 +2887,6 @@ public final class ParallelAnimationProgram {
         scratch.sampledBuiltinProviders.clear();
         scratch.builtinProviders = automatic;
         scratch.frameElapsed = elapsed;
-        scratch.frameMovement = movementPose;
-        scratch.frameItemSwitch = itemSwitchPose;
         // Visit paused slots only to preserve their numeric history under the current
         // ownership policy. They remain absent from audible/particle output selection
         // and never evaluate a clip or timeline while paused.
@@ -2512,6 +2905,28 @@ public final class ParallelAnimationProgram {
             }
         }
         if (poseControlled != null) controlled = poseControlled;
+        Set<InteractionHand> fullBodyHands = customFullBodyHands(automatic);
+        Set<InteractionHand> pausedHoldHands = runtimeState == null
+                ? customFullBodyInputHands(automatic)
+                : runtimeState.fullBodyInputHands;
+        boolean liveFullBodyPose = !fullBodyHands.isEmpty();
+        boolean blendFullBodyToEpic = !liveFullBodyPose && fullBodyEnding != null
+                && fullBodyEnding.compositeSnapshot() != null;
+        // USE -> SWING remains one complete authored hierarchy. Once the final action
+        // ends, however, evaluate the ordinary Epic-owned path exactly once and blend
+        // the saved complete YSM skin toward it in AuxiliaryPoseMatrices.
+        boolean customFullBodyPose = liveFullBodyPose
+                || fullBodyEnding != null && !blendFullBodyToEpic;
+        if (customFullBodyPose || blendFullBodyToEpic) {
+            mountedPose = null;
+            roulettePose = null;
+        }
+        scratch.frameMovement = movementPose;
+        scratch.frameItemSwitch = itemSwitchPose;
+        scratch.frameMounted = mountedPose;
+        scratch.frameRoulette = roulettePose;
+        scratch.frameCustomFullBody = customFullBodyPose;
+        scratch.framePausedHands = pausedHoldHands;
         scratch.naturalLadderPose = itemRenderPolicy.naturalLadderPose();
         scratch.suppressHeldItemPose = itemRenderPolicy.suppressHeldItemPose();
         scratch.ladderItemsInHand.addAll(itemRenderPolicy.itemsInHand());
@@ -2525,37 +2940,27 @@ public final class ParallelAnimationProgram {
         // Script-controlled locomotion already owns its authored entry duration.
         // Keep the outer EF ownership transition, but do not add a second fixed
         // three-tick blend on every clip change (including an authored zero seconds).
-        String movementKey = movementPose == null ? null
-                : movementPose.modAnimation() != null ? movementPose.key()
-                : scriptOutputs.entrySet().stream().anyMatch(entry ->
-                channelKey(entry.getKey()).equals("player.main") && entry.getValue().transition() != null)
-                ? "script-movement" : movementPose.key();
+        boolean scriptMainTransition = scriptOutputs.entrySet().stream().anyMatch(entry ->
+                channelKey(entry.getKey()).equals("player.main") && entry.getValue().transition() != null);
+        String basePoseKey = roulettePose != null ? roulettePose.key()
+                : movementPose != null
+                ? (movementPose.modAnimation() != null ? movementPose.key()
+                : scriptMainTransition ? "script-movement" : movementPose.key())
+                : mountedPose != null
+                ? (scriptMainTransition ? "script-mounted" : mountedPose.key())
+                : null;
         scratch.movementPoseKey = itemSwitchPose != null
-                ? (movementPose == null ? itemSwitchPose.key()
-                : movementKey + '|' + itemSwitchPose.key())
-                : movementKey;
-        Set<InteractionHand> fullBodyHands = customFullBodyHands(automatic);
-        Set<InteractionHand> pausedHoldHands = runtimeState == null
-                ? customFullBodyInputHands(automatic)
-                : runtimeState.fullBodyInputHands;
-        boolean liveFullBodyPose = !fullBodyHands.isEmpty();
-        boolean blendFullBodyToEpic = !liveFullBodyPose && fullBodyEnding != null
-                && fullBodyEnding.compositeSnapshot() != null;
-        // USE -> SWING remains one complete authored hierarchy. Once the final action
-        // ends, however, evaluate the ordinary Epic-owned path exactly once and blend
-        // the saved complete YSM skin toward it in AuxiliaryPoseMatrices.
-        boolean customFullBodyPose = liveFullBodyPose
-                || fullBodyEnding != null && !blendFullBodyToEpic;
-        scratch.frameCustomFullBody = customFullBodyPose;
-        scratch.framePausedHands = pausedHoldHands;
-        // A configured movement pose is a complete official-YSM composition just like
-        // a model-authored full-body item action. Keep pre/main/post/parallel layers in
-        // one scratch hierarchy so a main clip can undo pre_parallel visibility scales.
-        // Putting pre_parallel in a separate matrix would multiply scale 0 back into
-        // effects such as 05_magical's run circles and flying staff.
+                ? (basePoseKey == null ? itemSwitchPose.key()
+                : basePoseKey + '|' + itemSwitchPose.key())
+                : basePoseKey;
+        // Every full-body YSM state (custom bow, configured locomotion, item switch,
+        // mounted/vehicle, and roulette/extra) is a single complete YSM composition.
+        // Keep pre_parallel, main, hold, equipment, extra, and parallel layers in one
+        // scratch hierarchy so later clips override earlier tracks and undo scale 0.
         PoseScratch authoredTarget = customFullBodyPose || movementPose != null
-                || itemSwitchPose != null
+                || itemSwitchPose != null || mountedPose != null || roulettePose != null
                 ? scratch.wholeModelPose : scratch.parallelPose;
+        scratch.frameAuthoredTarget = authoredTarget;
         evaluateParallelLayers(true, elapsed, controlled, environment, runtimeState, authoredTarget, scratch);
         if (customFullBodyPose) {
             for (PoseLayer layer : orderedFullBodyLayers(
@@ -2581,17 +2986,18 @@ public final class ParallelAnimationProgram {
                     // Every automatic main-state clip is kept alive by official YSM,
                     // including idle clips whose Bedrock playback flag is ONCE. It is
                     // the structural body base while a HOLD transition owns the pose.
-                    boolean movementMain = switchMain;
+                    boolean movementMain = switchMain
+                            || isWholeModelMountedClip(layer.automatic().name());
                     InteractionHand holdHand = holdHand(
                             layer.automatic().name());
                     boolean switchHold = holdHand != null
                             && itemSwitchPose.hands().contains(holdHand);
                     evaluateAutomaticLayer(layer.automatic(), false, movementMain,
-                            itemSwitchPose.movement() != null,
+                            itemSwitchPose.movement() != null || mountedPose != null,
                             switchMain || switchHold, true,
                             pausedHoldHands, environment, runtimeState, scratch);
                 } else if (layer.controlled() != null) {
-                    boolean movementController = movementPose != null
+                    boolean movementController = (movementPose != null || mountedPose != null)
                             && isMovementMainController(
                             layer.controlled().controllerName());
                     evaluateControllerLayer(layer.controlled(), false,
@@ -2617,6 +3023,24 @@ public final class ParallelAnimationProgram {
                             environment, runtimeState, scratch);
                 }
             }
+        } else if (mountedPose != null || roulettePose != null) {
+            AutomaticAnimationSelector.ActiveClip baseMain = roulettePose != null
+                    ? roulettePose.main() : mountedPose.main();
+            for (PoseLayer layer : orderedFullBodyLayers(
+                    automatic, controlled, null)) {
+                if (layer.automatic() != null) {
+                    boolean fullBodyMain = baseMain != null
+                            && layer.automatic().name().equals(baseMain.name())
+                            || isWholeModelMountedClip(layer.automatic().name());
+                    evaluateAutomaticLayer(layer.automatic(), false, fullBodyMain, true,
+                            false, true,
+                            pausedHoldHands, environment, runtimeState, scratch);
+                } else if (layer.controlled() != null) {
+                    evaluateControllerLayer(layer.controlled(), false,
+                            isMovementMainController(layer.controlled().controllerName()), false,
+                            environment, runtimeState, scratch);
+                }
+            }
         } else {
             for (PoseLayer layer : orderedFullBodyLayers(automatic, controlled, null)) {
                 if (layer.automatic() != null) {
@@ -2630,23 +3054,28 @@ public final class ParallelAnimationProgram {
         }
         synthesizeMissingRightLadderArm(
                 movementPose, automatic, environment, scratch);
-        if (rouletteClip != null && rouletteElapsed >= 0.0D) {
-            float localTime = rouletteTime(rouletteClip, rouletteElapsed);
-            if (localTime >= 0.0F) {
-                // Official YSM owns player roulette audio. EFTLM bypasses the official
-                // maid renderer, so the compat path owns maid roulette audio instead.
-                evaluateProgram(rouletteClip, localTime, environment, runtimeState,
-                        scratch.wholeModelPose, ApplyMode.FULL_BODY, 1.0F, false,
-                        rouletteClip.clip().name(), runtimeState != null
-                                && runtimeState.rouletteSoundOutputEnabled, scratch);
-            }
+        if (roulettePose != null) {
+            // Official YSM owns player roulette audio. EFTLM bypasses the official
+            // maid renderer, so the compat path owns maid roulette audio instead.
+            boolean applied = evaluateProgram(roulettePose.program(),
+                    roulettePose.localTime(), environment, runtimeState,
+                    scratch.wholeModelPose, ApplyMode.FULL_BODY, 1.0F, false,
+                    roulettePose.program().clip().name(), runtimeState != null
+                            && runtimeState.rouletteSoundOutputEnabled, scratch);
+            scratch.replaceEpicFightPose |= applied;
+        } else if (passiveRouletteClip != null && passiveRouletteTime >= 0.0F) {
+            evaluateProgram(passiveRouletteClip, passiveRouletteTime, environment,
+                    runtimeState, authoredTarget, ApplyMode.OVERRIDE, 1.0F, false,
+                    passiveRouletteClip.clip().name(), runtimeState != null
+                            && runtimeState.rouletteSoundOutputEnabled, scratch);
         }
         evaluateParallelLayers(false, elapsed, controlled, environment, runtimeState, authoredTarget, scratch);
         // A disabled slot must not restore an old pose when it becomes visible again.
         scratch.scriptTransitions.keySet().retainAll(scratch.sampledScriptTransitions);
         scratch.builtinTransitions.keySet().retainAll(scratch.sampledBuiltinSlots);
         silenceUnusedBuiltinProviders(elapsed, environment, runtimeState, scratch);
-        applyOfficialHeadTracking(customFullBodyPose, movementPose, environment, scratch);
+        applyOfficialHeadTracking(customFullBodyPose, movementPose, itemSwitchPose,
+                mountedPose, roulettePose, environment, scratch);
         composeVisibility(scratch, itemRenderPolicy.hiddenYsmItemRoots());
         composeAuxiliaryMatrices(scratch.parallelPose, scratch);
         composeAuxiliaryMatrices(scratch.wholeModelPose, scratch);
@@ -2713,7 +3142,8 @@ public final class ParallelAnimationProgram {
         if (localTime < 0.0F) {
             return;
         }
-        boolean mounted = isWholeModelMountedClip(active.name());
+        boolean mounted = scratch.frameMounted != null
+                && isWholeModelMountedClip(active.name());
         boolean selectiveReplacement = !program.replacementIndices().isEmpty();
         boolean suppressedMovementHold = scratch.suppressHeldItemPose && movementComposition
                 && !movementFullBody
@@ -2721,22 +3151,21 @@ public final class ParallelAnimationProgram {
         if (suppressedMovementHold && scratch.authoredPose == null) {
             return;
         }
-        // Official YSM composes the complete matching hold layer after its movement
-        // main regardless of whether the item has replacement geometry. Compose the
-        // complete HOLD body into the same hierarchy so an ordinary Epic Fight item
-        // still receives its model-authored arm/hand/locator pose. Item suppression
-        // remains governed by replacement indices and the existing display policy.
+        // Official YSM composes the complete matching hold layer after its movement,
+        // mounted, or roulette base regardless of whether the item has replacement
+        // geometry. Compose the complete HOLD body into the same hierarchy so an
+        // ordinary Epic Fight item or custom prop keeps its model-authored hand seam.
         boolean movementHoldComposition = movementComposition && !movementFullBody
                 && action == AnimationConditionMatcher.ItemAction.HOLD
                 && !suppressedMovementHold;
         boolean poseOnlyMovementHold = movementHoldComposition
                 && !selectiveReplacement;
-        // Equipment conditions are authored after pre_parallel in official YSM. When a
-        // movement or item-switch pose owns the complete hierarchy, keep both writes in
-        // that hierarchy as well. Otherwise a pre_parallel scale 0 in whole-model space
-        // survives a later head/chest/legs/feet scale 1 left in parallel space.
+        // Equipment and passenger conditions are authored after pre_parallel in official
+        // YSM. When a full-body YSM pose owns the hierarchy, keep their writes in that
+        // hierarchy so pre_parallel scale 0 does not survive a later scale 1 reveal.
         boolean equipmentComposition = equipmentFullBodyComposition
-                && isEquipmentConditionClip(active.name());
+                && (isEquipmentConditionClip(active.name())
+                || isPassengerConditionClip(active.name()));
         boolean wholeModel = mounted || customFullBodyPose || movementFullBody
                 || movementHoldComposition || itemSwitchFullBody
                 || equipmentComposition;
@@ -2926,9 +3355,15 @@ public final class ParallelAnimationProgram {
         String channel = channelKey(slot.controllerName());
         boolean movement = scratch.frameMovement != null;
         boolean itemSwitch = scratch.frameItemSwitch != null;
+        boolean mounted = scratch.frameMounted != null;
+        boolean roulette = scratch.frameRoulette != null;
+        boolean fullBodyComposition = movement || mounted || roulette;
+        boolean fullBodyHierarchy = scratch.frameCustomFullBody
+                || fullBodyComposition || itemSwitch;
         int policy = (scratch.frameCustomFullBody ? 1 : 0) | (movement ? 2 : 0)
                 | (itemSwitch ? 4 : 0) | (scratch.mirrorOrdinaryMainhandBowSwitch ? 8 : 0)
-                | (scratch.suppressHeldItemPose ? 16 : 0) | (scratch.naturalLadderPose ? 32 : 0);
+                | (scratch.suppressHeldItemPose ? 16 : 0) | (scratch.naturalLadderPose ? 32 : 0)
+                | (mounted ? 64 : 0) | (roulette ? 128 : 0);
         BuiltinPoseTransition transition = scratch.builtinTransitions.get(channel);
         if (transition == null || transition.policy != policy) {
             transition = new BuiltinPoseTransition(scratch, policy);
@@ -2939,7 +3374,7 @@ public final class ParallelAnimationProgram {
         scratch.activeBuiltinChannel = channel;
         scratch.activeBuiltinTransition = transition;
         try {
-            if (!movement && !itemSwitch && !scratch.frameCustomFullBody) {
+            if (!fullBodyHierarchy) {
                 // The normal HOLD provider supplies attachment descriptors as well as
                 // pose. Keep that metadata when JSON replaces its pose, without
                 // evaluating any suppressed native expression or event.
@@ -2953,7 +3388,7 @@ public final class ParallelAnimationProgram {
             if (!slot.builtin()) {
                 for (AnimationControllerProgram.ActiveAnimation active : slot.animations()) {
                     evaluateControllerLayer(active, scratch.frameCustomFullBody,
-                            movement && isMovementMainController(channel),
+                            fullBodyComposition && isMovementMainController(channel),
                             itemSwitch && isItemSwitchController(channel, scratch.frameItemSwitch.hands()),
                             environment, runtime, scratch);
                 }
@@ -2969,14 +3404,14 @@ public final class ParallelAnimationProgram {
                         scratch.sampledBuiltinProviders.add(key);
                         if (channel.contains("parallel")) {
                             evaluateProgram(program, (float) script.elapsed(), environment, runtime,
-                                    movement || itemSwitch || scratch.frameCustomFullBody
+                                    fullBodyHierarchy
                                             ? scratch.wholeModelPose : scratch.parallelPose,
                                     ApplyMode.PARALLEL, script.weight(), false, key, true, scratch);
                         } else {
                             evaluateControllerLayer(new AnimationControllerProgram.ActiveAnimation(
                                             slot.controllerName(), key, script.name(), script.elapsed(),
                                             script.weight(), false, Map.of()), scratch.frameCustomFullBody,
-                                    movement && isMovementMainController(channel),
+                                    fullBodyComposition && isMovementMainController(channel),
                                     itemSwitch && isItemSwitchController(channel, scratch.frameItemSwitch.hands()),
                                     environment, runtime, scratch);
                         }
@@ -2986,21 +3421,28 @@ public final class ParallelAnimationProgram {
                         if (!channelKey("player." + program.clip().name()).equals(channel)) continue;
                         scratch.sampledBuiltinProviders.add(program.clip().name());
                         evaluateProgram(program, localTime(program, scratch.frameElapsed), environment, runtime,
-                                movement || itemSwitch || scratch.frameCustomFullBody
+                                fullBodyHierarchy
                                         ? scratch.wholeModelPose : scratch.parallelPose,
                                 ApplyMode.PARALLEL, scratch);
                     }
                 } else {
+                    AutomaticAnimationSelector.ActiveClip baseMain = roulette
+                            ? scratch.frameRoulette.main()
+                            : mounted ? scratch.frameMounted.main() : null;
                     for (AutomaticAnimationSelector.ActiveClip active : scratch.builtinProviders) {
                         if (!scratch.automaticChannels.getOrDefault(active.name(), scriptChannel(active, null))
                                 .equals(channel)) continue;
                         boolean main = channel.equals("player.main");
                         boolean switchMain = itemSwitch && active.name().equals(scratch.frameItemSwitch.main().name());
+                        boolean baseFullBodyMain = movement && main || switchMain
+                                || (mounted || roulette)
+                                && (main && baseMain != null && active.name().equals(baseMain.name())
+                                || isWholeModelMountedClip(active.name()));
                         InteractionHand hand = holdHand(active.name());
                         boolean switchHold = itemSwitch && hand != null && scratch.frameItemSwitch.hands().contains(hand);
                         evaluateAutomaticLayer(active, scratch.frameCustomFullBody,
-                                movement && main || switchMain, movement,
-                                switchMain || switchHold, movement || itemSwitch,
+                                baseFullBodyMain, fullBodyComposition,
+                                switchMain || switchHold, fullBodyComposition || itemSwitch,
                                 scratch.framePausedHands, environment, runtime, scratch);
                     }
                 }
@@ -3057,7 +3499,9 @@ public final class ParallelAnimationProgram {
             ExpressionEngine.Environment environment, RuntimeState runtimeState,
             EvaluationScratch scratch) {
         evaluateControllerLayer(active, customFullBodyPose, movementFullBody, itemSwitchFullBody,
-                environment, runtimeState, scratch, scratch.parallelPose);
+                environment, runtimeState, scratch,
+                scratch.frameAuthoredTarget == null
+                        ? scratch.parallelPose : scratch.frameAuthoredTarget);
     }
 
     private void evaluateControllerLayer(
@@ -3075,10 +3519,12 @@ public final class ParallelAnimationProgram {
         if (controllerProgram.hasBuiltinController(active.controllerName())
                 && !channelKey(active.controllerName()).equals(scratch.activeBuiltinChannel)) return;
         if (active.instanceKey().startsWith("script/") && ControllerOrder.parallel(active.controllerName())) return;
-        boolean suppressedMovementHold = scratch.suppressHeldItemPose
-                && scratch.frameMovement != null
-                && !ControllerOrder.dynamic(active.controllerName())
+        boolean fullBodyComposition = scratch.frameMovement != null
+                || scratch.frameMounted != null || scratch.frameRoulette != null;
+        boolean officialHoldSlot = !ControllerOrder.dynamic(active.controllerName())
                 && !holdControllerHands(active.controllerName()).isEmpty();
+        boolean suppressedMovementHold = scratch.suppressHeldItemPose
+                && fullBodyComposition && officialHoldSlot;
         ClipProgram program = active.instanceKey().startsWith("script/")
                 ? scriptClips.get(active.name()) : controllerClips.get(active.name());
         if (suppressedMovementHold && (scratch.authoredPose == null || program == null)) {
@@ -3088,35 +3534,41 @@ public final class ParallelAnimationProgram {
             }
             return;
         }
+        boolean officialFullBodySlot = !customFullBodyPose && !ControllerOrder.dynamic(active.controllerName())
+                && ((fullBodyComposition && officialHoldSlot && !suppressedMovementHold)
+                || ((fullBodyComposition || itemSwitchFullBody)
+                && isOfficialRideOrArmorController(active.controllerName())));
         if (program == null) {
             if (active.instanceKey().startsWith("script/") && active.name().isEmpty()) {
-                boolean wholeModel = movementFullBody || itemSwitchFullBody;
+                boolean wholeModel = movementFullBody || itemSwitchFullBody || officialFullBodySlot;
                 boolean applied = applyEmptyScriptTransition(active.instanceKey(),
-                        customFullBodyPose || wholeModel ? scratch.wholeModelPose : scratch.parallelPose,
+                        customFullBodyPose || wholeModel ? scratch.wholeModelPose : parallelTarget,
                         wholeModel ? ApplyMode.FULL_BODY : ApplyMode.OVERRIDE, scratch);
-                scratch.replaceEpicFightPose |= wholeModel && applied;
+                scratch.replaceEpicFightPose |= (movementFullBody || itemSwitchFullBody
+                        || slot(normalize(active.controllerName()), "vehicle")) && applied;
             }
             return;
         }
-        boolean heldItemController = !customFullBodyPose && !movementFullBody
-                && !itemSwitchFullBody
-                && program.replacementIndices().stream()
-                .anyMatch(index -> scratch.replaceEpicFightAnchors[index]);
-        // A custom bow controller may affect the whole hierarchy only when it also
-        // owns the replacement prop. Ordinary main controllers remain auxiliary in
-        // that path, preserving the authored bow action's single body authority.
         boolean customControllerFullBody = customFullBodyPose
                 && !program.replacementIndices().isEmpty();
         boolean wholeModel = movementFullBody || customControllerFullBody
-                || itemSwitchFullBody;
+                || itemSwitchFullBody || officialFullBodySlot;
+        boolean heldItemController = !customFullBodyPose && !wholeModel
+                && program.replacementIndices().stream()
+                .anyMatch(index -> scratch.replaceEpicFightAnchors[index]);
         boolean authoredOnlyHold = scratch.authoredPose != null
                 && (suppressedMovementHold || scratch.authoredOnlyControllerOutputs.contains(
                 channelKey(active.controllerName())));
+        boolean poseOnlyHoldController = fullBodyComposition && !customFullBodyPose
+                && !itemSwitchFullBody && officialHoldSlot
+                && !suppressedMovementHold && program.replacementIndices().isEmpty();
         ExpressionEngine.Environment controllerEnvironment = active.stateVariables().isEmpty()
                 ? environment : new ControllerVariableEnvironment(
                 environment, active.stateVariables());
-        PoseTransform transform = itemSwitchFullBody
-                && scratch.mirrorOrdinaryMainhandBowSwitch
+        PoseTransform transform = ((itemSwitchFullBody
+                && scratch.mirrorOrdinaryMainhandBowSwitch)
+                || (fullBodyComposition && officialHoldSlot && !suppressedMovementHold
+                && scratch.ladderItemsInHand.contains(InteractionHand.MAIN_HAND)))
                 && isOrdinaryMainhandBowHold(program.clip().name())
                 ? PoseTransform.MIRROR_X : PoseTransform.NONE;
         float localTime = active.instanceKey().startsWith("script/")
@@ -3124,10 +3576,12 @@ public final class ParallelAnimationProgram {
         if (runtimeState != null && authoredOnlyHold) {
             runtimeState.silenceTimeline(active.instanceKey(), localTime);
         }
+        RuntimeState evaluationRuntimeState = authoredOnlyHold || poseOnlyHoldController
+                ? null : runtimeState;
         boolean applied = evaluateProgram(
                 program, localTime,
-                controllerEnvironment, authoredOnlyHold ? null : runtimeState,
-                customFullBodyPose || movementFullBody || itemSwitchFullBody
+                controllerEnvironment, evaluationRuntimeState,
+                customFullBodyPose || wholeModel
                         ? scratch.wholeModelPose
                         : heldItemController ? scratch.heldItemPose
                         : parallelTarget,
@@ -3135,7 +3589,10 @@ public final class ParallelAnimationProgram {
                 active.weight(), active.blendViaShortestPath(),
                 active.instanceKey(), true, scratch, null, transform,
                 authoredOnlyHold ? BoneSelection.AUTHORED_ONLY : BoneSelection.ALL);
-        scratch.replaceEpicFightPose |= wholeModel && applied;
+        scratch.replaceEpicFightPose |= (movementFullBody || customControllerFullBody
+                || itemSwitchFullBody
+                || officialFullBodySlot && slot(normalize(active.controllerName()), "vehicle"))
+                && applied;
     }
 
     private static List<PoseLayer> orderedFullBodyLayers(
@@ -3330,16 +3787,25 @@ public final class ParallelAnimationProgram {
     private void applyOfficialHeadTracking(
             boolean customFullBodyPose,
             @Nullable MovementPose movementPose,
+            @Nullable ItemSwitchPose itemSwitchPose,
+            @Nullable MountedPose mountedPose,
+            @Nullable RoulettePose roulettePose,
             ExpressionEngine.Environment environment,
             EvaluationScratch scratch) {
         if (!scratch.replaceEpicFightPose || headAuxiliaryIndex < 0
-                || !customFullBodyPose && movementPose == null) {
+                || !customFullBodyPose && movementPose == null
+                && itemSwitchPose == null && mountedPose == null
+                && roulettePose == null) {
             return;
         }
         PoseScratch pose = scratch.wholeModelPose;
-        MovementAnimationType movement = movementPose == null ? null : movementPose.movement();
+        MovementAnimationType movement = movementPose != null ? movementPose.movement()
+                : itemSwitchPose != null ? itemSwitchPose.movement() : null;
         boolean completeOfficialPost = customFullBodyPose
                 || movementPose != null && movementPose.modAnimation() != null
+                || mountedPose != null
+                || roulettePose != null
+                || itemSwitchPose != null && movement == null
                 || usesCompleteOfficialHeadPost(movement);
         boolean applyPitch = completeOfficialPost
                 || (movement != null && tracksCameraPitchDuringMovement(movement)
@@ -3394,6 +3860,20 @@ public final class ParallelAnimationProgram {
                 || hasConditionRoot(name, "chest")
                 || hasConditionRoot(name, "legs")
                 || hasConditionRoot(name, "feet");
+    }
+
+    private static boolean isPassengerConditionClip(String clipName) {
+        if (clipName == null || clipName.isEmpty()) {
+            return false;
+        }
+        return hasConditionRoot(normalize(clipName), "passenger");
+    }
+
+    private static boolean isOfficialRideOrArmorController(String controllerName) {
+        String name = normalize(controllerName);
+        return slot(name, "vehicle") || slot(name, "passenger")
+                || slot(name, "armor_head") || slot(name, "armor_chest")
+                || slot(name, "armor_legs") || slot(name, "armor_feet");
     }
 
     private static boolean hasConditionRoot(String name, String root) {
@@ -3955,7 +4435,8 @@ public final class ParallelAnimationProgram {
                     }
                 }
                 // Preserve the current body policy, including the first zero-progress frame.
-                if (layer.transition.target == scratch.wholeModelPose && (policy & 7) != 0) {
+                if (layer.transition.target == scratch.wholeModelPose
+                        && (policy & (1 | 2 | 4 | 64 | 128)) != 0) {
                     scratch.replaceEpicFightPose |= applied;
                 }
             }
@@ -4536,6 +5017,12 @@ public final class ParallelAnimationProgram {
         if (scratch.authoredPose != null) {
             scratch.authoredPose.reset();
         }
+        scratch.frameMovement = null;
+        scratch.frameItemSwitch = null;
+        scratch.frameMounted = null;
+        scratch.frameRoulette = null;
+        scratch.frameCustomFullBody = false;
+        scratch.frameAuthoredTarget = null;
         scratch.replaceEpicFightPose = false;
         scratch.fullBodyBlendSource = null;
         scratch.fullBodyBlendWeight = 0.0F;
@@ -4718,7 +5205,10 @@ public final class ParallelAnimationProgram {
         private String activeBuiltinChannel = "";
         private MovementPose frameMovement;
         private ItemSwitchPose frameItemSwitch;
+        private MountedPose frameMounted;
+        private RoulettePose frameRoulette;
         private boolean frameCustomFullBody;
+        private PoseScratch frameAuthoredTarget;
         private Set<InteractionHand> framePausedHands = Set.of();
         private double frameElapsed;
         private Map<String, MolangScriptRuntime.Output> scriptOutputs = Map.of();

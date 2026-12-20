@@ -177,6 +177,18 @@ public final class CompatHumanoidMesh extends HumanoidMesh {
         return parallelAnimations.modAnimationOwnsPose(entity, partialTick);
     }
 
+    /** Whether a YSM roulette/extra animation owns the complete body pose on this frame. */
+    public boolean rouletteOwnsPose(LivingEntity entity, float partialTick,
+                                    boolean renderingInInventory) {
+        return parallelAnimations.rouletteOwnsPose(
+                entity, partialTick, renderingInInventory);
+    }
+
+    /** Whether a YSM mounted/sitting state owns the complete body pose on this frame. */
+    public boolean mountedOwnsPose(LivingEntity entity, boolean renderingInInventory) {
+        return parallelAnimations.mountedOwnsPose(entity, renderingInInventory);
+    }
+
     /** Whether a held-item switch temporarily owns the complete YSM body pose. */
     public boolean itemSwitchOwnsPose(LivingEntity entity) {
         return parallelAnimations.itemSwitchOwnsPose(entity);
