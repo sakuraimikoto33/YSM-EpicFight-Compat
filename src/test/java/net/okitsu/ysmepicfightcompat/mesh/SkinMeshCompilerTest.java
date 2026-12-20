@@ -7,13 +7,16 @@ import org.joml.Vector3f;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import yesman.epicfight.api.client.model.VertexBuilder;
 
+import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SkinMeshCompilerTest {
@@ -172,6 +175,119 @@ class SkinMeshCompilerTest {
                 name -> name.startsWith(SkinMeshCompiler.BONE_PART_PREFIX)));
         assertEquals(Set.of(SkinMeshCompiler.BONE_PART_PREFIX + "ysmGlowBody"),
                 partNames(glow.glowParts()));
+    }
+
+    @Test
+    void compactsGlowSubmeshVerticesWithoutDuplicatingBaseGeometryOrAlteringBoneJoints() {
+        GeometryDocument geometry = new GeometryDocument();
+        GeometryDocument.Bone body = new GeometryDocument.Bone("body");
+        for (int i = 0; i < 500; i++) {
+            float offset = i * 2.0F;
+            body.faces().add(new GeometryDocument.Face(new Vector3f[]{
+                    new Vector3f(offset, 0, 0), new Vector3f(offset + 1, 0, 0),
+                    new Vector3f(offset + 1, 1, 0), new Vector3f(offset, 1, 0)},
+                    new float[][]{{0.0F, 0.0F}, {0.25F, 0.0F}, {0.25F, 0.25F}, {0.0F, 0.25F}},
+                    new Vector3f(0, 0, 1)));
+        }
+        GeometryDocument.Bone glowEyes = new GeometryDocument.Bone("ysmGlowEyes");
+        glowEyes.parentName("body");
+        glowEyes.faces().add(new GeometryDocument.Face(new Vector3f[]{
+                new Vector3f(-2, 24, -4), new Vector3f(-1, 24, -4),
+                new Vector3f(-1, 25, -4), new Vector3f(-2, 25, -4)},
+                new float[][]{{0.5F, 0.1F}, {0.6F, 0.1F}, {0.6F, 0.2F}, {0.5F, 0.2F}},
+                new Vector3f(0, 0, -1)));
+        glowEyes.faces().add(new GeometryDocument.Face(new Vector3f[]{
+                new Vector3f(1, 24, -4), new Vector3f(2, 24, -4),
+                new Vector3f(2, 25, -4), new Vector3f(1, 25, -4)},
+                new float[][]{{0.7F, 0.1F}, {0.8F, 0.1F}, {0.8F, 0.2F}, {0.7F, 0.2F}},
+                new Vector3f(0, 1, 0)));
+        geometry.add(body);
+        geometry.add(glowEyes);
+        geometry.linkHierarchy();
+
+        ModelBundle model = ModelBundle.remote("mixed_glow", geometry, null, 2.0F, 3.0F, "");
+        SkinMeshCompiler.Result result = SkinMeshCompiler.compile(model);
+        assertNotNull(result);
+        assertEquals(502, result.faceCount());
+        assertEquals(2008 * 3, result.arrays().get("positions").length);
+
+        SkinMeshCompiler.SubmeshData compact =
+                SkinMeshCompiler.compactSubmesh(result.arrays(), result.glowParts());
+        assertEquals(8 * 3, compact.arrays().get("positions").length,
+                "Compacted glow submesh must retain only glow vertices");
+        assertEquals(8, compact.arrays().get("vcounts").length);
+        assertEquals(8 * 2, compact.arrays().get("vindices").length);
+
+        int expectedGlowJoint = result.auxiliaryBones().poseIndexFor(glowEyes);
+        Number[] compactInfluences = compact.arrays().get("vindices");
+        for (int v = 0; v < 8; v++) {
+            assertEquals(1, compact.arrays().get("vcounts")[v].intValue());
+            assertEquals(expectedGlowJoint, compactInfluences[v * 2].intValue());
+            assertEquals(0, compactInfluences[v * 2 + 1].intValue());
+        }
+
+        List<VertexBuilder> origVertices = result.glowParts().values().iterator().next();
+        List<VertexBuilder> compactVertices = compact.parts().values().iterator().next();
+        assertEquals(origVertices.size(), compactVertices.size());
+        for (int i = 0; i < origVertices.size(); i++) {
+            VertexBuilder orig = origVertices.get(i);
+            VertexBuilder remapped = compactVertices.get(i);
+            assertEquals(vector(result.arrays().get("positions"), orig.position),
+                    vector(compact.arrays().get("positions"), remapped.position));
+            assertEquals(vector(result.arrays().get("normals"), orig.normal),
+                    vector(compact.arrays().get("normals"), remapped.normal));
+            assertEquals(result.arrays().get("uvs")[orig.uv * 2].floatValue(),
+                    compact.arrays().get("uvs")[remapped.uv * 2].floatValue());
+            assertEquals(result.arrays().get("uvs")[orig.uv * 2 + 1].floatValue(),
+                    compact.arrays().get("uvs")[remapped.uv * 2 + 1].floatValue());
+        }
+
+        // Glow-only models already use 100% of compiled vertices and must short-circuit without copying.
+        GeometryDocument glowOnlyDoc = new GeometryDocument();
+        glowOnlyDoc.add(faceBone("ysmGlowOnly"));
+        glowOnlyDoc.linkHierarchy();
+        SkinMeshCompiler.Result glowOnly = SkinMeshCompiler.compile(
+                ModelBundle.remote("glow_only", glowOnlyDoc, null, 1.0F, 1.0F, ""));
+        assertNotNull(glowOnly);
+        SkinMeshCompiler.SubmeshData identitySubmesh =
+                SkinMeshCompiler.compactSubmesh(glowOnly.arrays(), glowOnly.glowParts());
+        assertSame(glowOnly.arrays(), identitySubmesh.arrays());
+        assertSame(glowOnly.glowParts(), identitySubmesh.parts());
+    }
+
+    @Test
+    void deduplicatesSharedVerticesAcrossLargeHashTableRehashes() {
+        GeometryDocument geometry = new GeometryDocument();
+        GeometryDocument.Bone ribbon = new GeometryDocument.Bone("ribbon");
+        int quads = 400;
+        for (int i = 0; i < quads; i++) {
+            float x0 = i;
+            float x1 = i + 1;
+            ribbon.faces().add(new GeometryDocument.Face(new Vector3f[]{
+                    new Vector3f(x0, 0, 0), new Vector3f(x1, 0, 0),
+                    new Vector3f(x1, 1, 0), new Vector3f(x0, 1, 0)},
+                    new float[][]{{0.25F, 0.25F}, {0.25F, 0.25F}, {0.25F, 0.5F}, {0.25F, 0.5F}},
+                    new Vector3f(0, 0, 1)));
+        }
+        geometry.add(ribbon);
+        geometry.linkHierarchy();
+
+        SkinMeshCompiler.Result result = SkinMeshCompiler.compile(
+                ModelBundle.remote("ribbon_strip", geometry, null, 1.0F, 1.0F, ""));
+        assertNotNull(result);
+        assertEquals(quads, result.faceCount());
+        // A connected strip of N quads with matching normal and edge UVs has (N + 1) * 2 unique vertices.
+        assertEquals((quads + 1) * 2 * 3, result.arrays().get("positions").length);
+        List<VertexBuilder> builders = result.parts().entrySet().stream()
+                .filter(e -> e.getKey().partName().equals(SkinMeshCompiler.BONE_PART_PREFIX + "ribbon"))
+                .findFirst().orElseThrow().getValue();
+        assertEquals(quads * 6, builders.size());
+        for (int q = 0; q < quads - 1; q++) {
+            assertEquals(builders.get(q * 6 + 1).position, builders.get((q + 1) * 6).position,
+                    "Shared bottom-edge corner must deduplicate across hash table resizes");
+            assertEquals(builders.get(q * 6 + 2).position, builders.get((q + 1) * 6 + 4).position,
+                    "Shared top-edge corner must deduplicate across hash table resizes");
+        }
     }
 
     private static Set<String> partNames(

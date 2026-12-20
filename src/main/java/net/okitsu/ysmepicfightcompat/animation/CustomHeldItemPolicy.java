@@ -67,11 +67,22 @@ final class CustomHeldItemPolicy {
 
     static CustomHeldItemPolicy create(GeometryDocument geometry,
                                        Map<String, AnimationClip> animations) {
-        Map<String, GeometryDocument.Bone> geometryByName = new HashMap<>();
+        return create(geometry, animations,
+                DefaultPoseProgram.consumeOrCalculateVisibility(geometry, animations));
+    }
+
+    static CustomHeldItemPolicy create(GeometryDocument geometry,
+                                       Map<String, AnimationClip> animations,
+                                       Map<String, Boolean> visibilityByBoneName) {
+        int boneCapacity = Math.max(16, geometry.bones().size() * 2);
+        Map<String, GeometryDocument.Bone> geometryByName = new HashMap<>(boneCapacity);
         geometry.bones().values().forEach(bone ->
                 geometryByName.putIfAbsent(normalize(bone.name()), bone));
-        Map<String, Boolean> hiddenByName = new HashMap<>();
-        DefaultPoseProgram.calculateVisibility(geometry, animations).forEach((name, hidden) ->
+        Map<String, Boolean> hiddenByName = new HashMap<>(boneCapacity);
+        Map<String, Boolean> sourceVisibility = visibilityByBoneName != null
+                ? visibilityByBoneName
+                : DefaultPoseProgram.calculateVisibility(geometry, animations);
+        sourceVisibility.forEach((name, hidden) ->
                 hiddenByName.putIfAbsent(normalize(name), hidden));
 
         EnumMap<InteractionHand, LinkedHashMap<String, Rule>> found =

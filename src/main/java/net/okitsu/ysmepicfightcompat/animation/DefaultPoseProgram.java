@@ -5,6 +5,7 @@ import net.okitsu.ysmepicfightcompat.mesh.HumanoidRig;
 import net.okitsu.ysmepicfightcompat.mesh.SkinMeshCompiler;
 import yesman.epicfight.api.client.model.MeshPart;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -22,13 +23,54 @@ public final class DefaultPoseProgram {
     private static final int ALIVE = ExpressionEngine.querySlot("query.is_alive");
     private static final int IDLE = ExpressionEngine.querySlot("ctrl.idle");
 
+    /**
+     * One-shot worker-local handoff so {@code CustomHeldItemPolicy.create} reuses the exact
+     * visibility map just computed by {@code new DefaultPoseProgram(geometry, animations)}
+     * during {@code CombatMeshCache.bake} without evaluating parallel Molang tracks twice.
+     */
+    private static final ThreadLocal<VisibilityHandoff> RECENT_VISIBILITY = new ThreadLocal<>();
+
+    private record VisibilityHandoff(
+            WeakReference<GeometryDocument> geometry,
+            WeakReference<Map<String, AnimationClip>> animations,
+            int boneCount,
+            int clipCount,
+            Map<String, Boolean> hiddenByBone) {
+    }
+
     private final Map<String, Boolean> hiddenByBone;
     private final Map<String, Integer> jointByBone;
 
     public DefaultPoseProgram(GeometryDocument geometry, Map<String, AnimationClip> animations) {
-        jointByBone = new HashMap<>();
+        jointByBone = new HashMap<>(Math.max(16, geometry.bones().size() * 2));
         geometry.bones().values().forEach(bone -> jointByBone.put(bone.name(), HumanoidRig.jointFor(bone)));
         hiddenByBone = calculateVisibility(geometry, animations);
+        RECENT_VISIBILITY.set(new VisibilityHandoff(
+                new WeakReference<>(geometry),
+                new WeakReference<>(animations),
+                geometry.bones().size(),
+                animations.size(),
+                hiddenByBone));
+    }
+
+    Map<String, Boolean> hiddenByBone() {
+        return hiddenByBone;
+    }
+
+    /** Consumes a matching one-shot visibility snapshot from {@code DefaultPoseProgram}, or computes it. */
+    static Map<String, Boolean> consumeOrCalculateVisibility(
+            GeometryDocument geometry, Map<String, AnimationClip> animations) {
+        VisibilityHandoff handoff = RECENT_VISIBILITY.get();
+        if (handoff != null) {
+            RECENT_VISIBILITY.remove();
+            if (handoff.geometry().get() == geometry
+                    && handoff.animations().get() == animations
+                    && geometry.bones().size() == handoff.boneCount()
+                    && animations.size() == handoff.clipCount()) {
+                return handoff.hiddenByBone();
+            }
+        }
+        return calculateVisibility(geometry, animations);
     }
 
     /** Resolve immutable part names once, separately for each converted mesh. */
@@ -102,6 +144,7 @@ public final class DefaultPoseProgram {
 
         NeutralEnvironment environment = new NeutralEnvironment();
         Map<String, double[]> directScale = new HashMap<>();
+        double[] discardScratch = new double[3];
         for (AnimationClip clip : parallel) {
             for (AnimationClip.TimelineEvent event : clip.timeline()) {
                 if (event.time() <= 0.0F) {
@@ -119,13 +162,14 @@ public final class DefaultPoseProgram {
                 // Evaluate channels in the serialized rotation/position/scale order even
                 // when only scale contributes to this precomputed visibility snapshot.
                 if (tracks.rotation() != null) {
-                    sampleAtZero(tracks.rotation(), environment);
+                    sampleAtZeroInto(tracks.rotation(), environment, discardScratch);
                 }
                 if (tracks.position() != null) {
-                    sampleAtZero(tracks.position(), environment);
+                    sampleAtZeroInto(tracks.position(), environment, discardScratch);
                 }
                 if (tracks.scale() != null) {
-                    double[] scale = sampleAtZero(tracks.scale(), environment);
+                    double[] scale = new double[3];
+                    sampleAtZeroInto(tracks.scale(), environment, scale);
                     for (int axis = 0; axis < scale.length; axis++) {
                         scale[axis] = 1.0D + (scale[axis] - 1.0D) * blendWeight;
                         if (!Double.isFinite(scale[axis])) {
@@ -137,36 +181,39 @@ public final class DefaultPoseProgram {
             });
         }
 
-        Map<String, Boolean> result = new HashMap<>();
-        Map<String, Double> effective = new HashMap<>();
+        int boneSize = Math.max(16, geometry.bones().size() * 2);
+        Map<String, Boolean> result = new HashMap<>(boneSize);
+        Map<String, Double> effective = new HashMap<>(boneSize);
         for (GeometryDocument.Bone bone : geometry.bones().values()) {
             result.put(bone.name(), effectiveScale(bone, directScale, effective) < HIDDEN_SCALE);
         }
         return Map.copyOf(result);
     }
 
-    private static double[] sampleAtZero(AnimationClip.Track track,
-                                         ExpressionEngine.Environment environment) {
-        AnimationClip.Keyframe selected = track.keyframes().get(0);
-        for (AnimationClip.Keyframe candidate : track.keyframes()) {
+    private static void sampleAtZeroInto(AnimationClip.Track track,
+                                         ExpressionEngine.Environment environment,
+                                         double[] result) {
+        List<AnimationClip.Keyframe> keyframes = track.keyframes();
+        AnimationClip.Keyframe selected = keyframes.get(0);
+        for (int index = 0, size = keyframes.size(); index < size; index++) {
+            AnimationClip.Keyframe candidate = keyframes.get(index);
             if (candidate.time() <= 0.0F) {
                 selected = candidate;
             }
         }
-        double[] result = new double[3];
-        for (int axis = 0; axis < result.length; axis++) {
-            String expression = selected.value().expression(axis);
-            result[axis] = expression == null
-                    ? selected.value().constant(axis)
-                    : ExpressionEngine.compile(expression).evaluate(environment);
+        AnimationClip.VectorValue value = selected.value();
+        for (int axis = 0; axis < 3; axis++) {
+            ExpressionEngine.Expression compiled = value.compiledExpression(axis);
+            result[axis] = compiled == null
+                    ? value.constant(axis)
+                    : compiled.evaluate(environment);
         }
-        return result;
     }
 
     private static double sampleScalar(AnimationClip.ScalarValue value,
                                        ExpressionEngine.Environment environment) {
-        return value.expression() == null ? value.constant()
-                : ExpressionEngine.compile(value.expression()).evaluate(environment);
+        ExpressionEngine.Expression compiled = value.compiledExpression();
+        return compiled == null ? value.constant() : compiled.evaluate(environment);
     }
 
     private static double effectiveScale(GeometryDocument.Bone bone,

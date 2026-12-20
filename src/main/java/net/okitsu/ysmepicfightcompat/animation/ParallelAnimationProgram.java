@@ -597,9 +597,11 @@ public final class ParallelAnimationProgram {
         }
         parallelClips = compileParallelClips(animations, visibilityByName);
         customHeldItems = CustomHeldItemPolicy.create(geometry, animations);
-        automaticClips = compileAutomaticClips(animations, visibilityByName);
-        controllerClips = compileControllerClips(animations, visibilityByName);
-        rouletteClips = compileRouletteClips(animations, visibilityByName);
+        Map<String, ClipProgram> nonParallelBaseClips =
+                compileBaseNonParallelClips(animations, visibilityByName);
+        automaticClips = compileAutomaticClips(nonParallelBaseClips);
+        controllerClips = compileControllerClips(nonParallelBaseClips);
+        rouletteClips = compileRouletteClips(nonParallelBaseClips);
         Map<String, ClipProgram> scripted = new HashMap<>();
         Map<String, MolangScriptRuntime.Clip> scriptInfo = new HashMap<>();
         if (!scriptSources.isEmpty()) {
@@ -4833,86 +4835,105 @@ public final class ParallelAnimationProgram {
         return List.copyOf(result);
     }
 
-    private Map<String, ClipProgram> compileAutomaticClips(
+    private Map<String, ClipProgram> compileBaseNonParallelClips(
             Map<String, AnimationClip> animations, Map<String, Integer> visibilityByName) {
-        Map<String, ClipProgram> result = new HashMap<>();
+        Map<String, ClipProgram> result = new LinkedHashMap<>(Math.max(16, animations.size() * 2));
         for (AnimationClip clip : animations.values()) {
             String name = normalize(clip.name());
-            if (!BedrockAnimationParser.isAutomatic(name)
-                    || name.startsWith("pre_parallel") || name.startsWith("parallel")) {
+            if (name.startsWith("pre_parallel") || name.startsWith("parallel")
+                    || result.containsKey(name)) {
                 continue;
             }
-            Set<String> replacementRoots = customHeldItems.replacementRoots(name);
-            Set<String> epicItemEffectRoots = customHeldItems.epicItemEffectRoots(name);
-            boolean customReplacement = !replacementRoots.isEmpty();
             ClipProgram program = compileClip(clip, visibilityByName);
             if (program != null) {
-                if (customReplacement) {
-                    Set<Integer> propIndices = replacementIndices(
-                            clip, replacementRoots, false);
-                    Map<Integer, HeldAttachment> attachments = heldPropAttachments(
-                            replacementRoots, customHeldItems.replacementHand(name));
-                    program = withReplacementIndices(program,
-                            attachments.keySet(), propIndices, attachments);
-                } else if (!epicItemEffectRoots.isEmpty()) {
-                    Map<Integer, HeldAttachment> attachments =
-                            epicBowEffectAttachments(epicItemEffectRoots);
-                    if (!attachments.isEmpty()) {
-                        // This geometry augments Epic Fight's retained bow. It needs the
-                        // left Tool seam, but it must not suppress the item or body pose.
-                        // Suppress only its separate pre_parallel matrix so the use clip's
-                        // visible scale is not multiplied by the initialization scale zero.
-                        program = withReplacementIndices(program,
-                                attachments.keySet(), attachments.keySet(), attachments);
-                    }
-                }
-                result.putIfAbsent(name, program);
+                result.put(name, program);
             }
+        }
+        return result;
+    }
+
+    private Map<String, ClipProgram> compileAutomaticClips(
+            Map<String, ClipProgram> nonParallelBaseClips) {
+        Map<String, ClipProgram> result = new HashMap<>(Math.max(16, nonParallelBaseClips.size() * 2));
+        for (Map.Entry<String, ClipProgram> entry : nonParallelBaseClips.entrySet()) {
+            String name = entry.getKey();
+            if (!BedrockAnimationParser.isAutomatic(name)) {
+                continue;
+            }
+            ClipProgram program = entry.getValue();
+            AnimationClip clip = program.clip();
+            Set<String> replacementRoots = customHeldItems.replacementRoots(name);
+            Set<String> epicItemEffectRoots = customHeldItems.epicItemEffectRoots(name);
+            if (!replacementRoots.isEmpty()) {
+                Set<Integer> propIndices = replacementIndices(
+                        clip, replacementRoots, false);
+                Map<Integer, HeldAttachment> attachments = heldPropAttachments(
+                        replacementRoots, customHeldItems.replacementHand(name));
+                program = withReplacementIndices(program,
+                        attachments.keySet(), propIndices, attachments);
+            } else if (!epicItemEffectRoots.isEmpty()) {
+                Map<Integer, HeldAttachment> attachments =
+                        epicBowEffectAttachments(epicItemEffectRoots);
+                if (!attachments.isEmpty()) {
+                    // This geometry augments Epic Fight's retained bow. It needs the
+                    // left Tool seam, but it must not suppress the item or body pose.
+                    // Suppress only its separate pre_parallel matrix so the use clip's
+                    // visible scale is not multiplied by the initialization scale zero.
+                    program = withReplacementIndices(program,
+                            attachments.keySet(), attachments.keySet(), attachments);
+                }
+            }
+            result.put(name, program);
         }
         return Map.copyOf(result);
     }
 
     private Map<String, ClipProgram> compileRouletteClips(
-            Map<String, AnimationClip> animations, Map<String, Integer> visibilityByName) {
+            Map<String, ClipProgram> nonParallelBaseClips) {
         Map<String, ClipProgram> result = new HashMap<>();
-        for (AnimationClip clip : animations.values()) {
-            if (BedrockAnimationParser.isAutomatic(clip.name())) {
-                continue;
-            }
-            ClipProgram program = compileClip(clip, visibilityByName);
-            if (program != null) {
-                result.putIfAbsent(normalize(clip.name()), program);
+        for (Map.Entry<String, ClipProgram> entry : nonParallelBaseClips.entrySet()) {
+            ClipProgram program = entry.getValue();
+            if (!BedrockAnimationParser.isAutomatic(program.clip().name())) {
+                result.put(entry.getKey(), program);
             }
         }
         return Map.copyOf(result);
     }
 
     private Map<String, ClipProgram> compileControllerClips(
-            Map<String, AnimationClip> animations, Map<String, Integer> visibilityByName) {
-        Map<String, ClipProgram> result = new HashMap<>();
-        for (AnimationClip clip : animations.values()) {
-            String name = normalize(clip.name());
-            if (name.startsWith("pre_parallel") || name.startsWith("parallel")) {
-                continue;
+            Map<String, ClipProgram> nonParallelBaseClips) {
+        Set<String> allRoots = customHeldItems.allReplacementRoots();
+        if (allRoots.isEmpty()) {
+            return Map.copyOf(nonParallelBaseClips);
+        }
+        Map<String, GeometryDocument.Bone> resolvedRoots = new LinkedHashMap<>();
+        for (String candidate : allRoots) {
+            AuxiliaryBoneLayout.Entry root = layout.entryForBoneName(candidate);
+            if (root != null) {
+                resolvedRoots.put(candidate, root.bone());
             }
-            Set<String> replacementRoots = affectedReplacementRoots(
-                    clip, customHeldItems.allReplacementRoots());
-            ClipProgram program = compileClip(clip, visibilityByName);
-            if (program != null) {
-                if (!replacementRoots.isEmpty()) {
-                    Set<Integer> propIndices = replacementIndices(
-                            clip, replacementRoots, false);
-                    program = withReplacementIndices(
-                            program, propIndices, propIndices, Map.of());
-                }
-                result.putIfAbsent(name, program);
+        }
+        if (resolvedRoots.isEmpty()) {
+            return Map.copyOf(nonParallelBaseClips);
+        }
+        Map<String, ClipProgram> result = new HashMap<>(Math.max(16, nonParallelBaseClips.size() * 2));
+        for (Map.Entry<String, ClipProgram> entry : nonParallelBaseClips.entrySet()) {
+            ClipProgram program = entry.getValue();
+            AnimationClip clip = program.clip();
+            Set<String> replacementRoots = affectedReplacementRoots(clip, resolvedRoots);
+            if (!replacementRoots.isEmpty()) {
+                Set<Integer> propIndices = replacementIndices(
+                        clip, replacementRoots, false);
+                program = withReplacementIndices(
+                        program, propIndices, propIndices, Map.of());
             }
+            result.put(entry.getKey(), program);
         }
         return Map.copyOf(result);
     }
 
-    private Set<String> affectedReplacementRoots(AnimationClip clip,
-                                                 Set<String> candidates) {
+    private Set<String> affectedReplacementRoots(
+            AnimationClip clip, Map<String, GeometryDocument.Bone> resolvedRoots) {
         Set<GeometryDocument.Bone> tracked = Collections.newSetFromMap(
                 new IdentityHashMap<>());
         for (String name : clip.boneTracks().keySet()) {
@@ -4925,20 +4946,17 @@ public final class ParallelAnimationProgram {
             return Set.of();
         }
         LinkedHashSet<String> result = new LinkedHashSet<>();
-        for (String candidate : candidates) {
-            AuxiliaryBoneLayout.Entry root = layout.entryForBoneName(candidate);
-            if (root == null) {
-                continue;
-            }
+        for (Map.Entry<String, GeometryDocument.Bone> candidate : resolvedRoots.entrySet()) {
+            GeometryDocument.Bone rootBone = candidate.getValue();
             for (GeometryDocument.Bone trackedBone : tracked) {
-                if (isAncestor(trackedBone, root.bone())
-                        || isAncestor(root.bone(), trackedBone)) {
-                    result.add(candidate);
+                if (isAncestor(trackedBone, rootBone)
+                        || isAncestor(rootBone, trackedBone)) {
+                    result.add(candidate.getKey());
                     break;
                 }
             }
         }
-        return Set.copyOf(result);
+        return result.isEmpty() ? Set.of() : Set.copyOf(result);
     }
 
     private static boolean isAncestor(GeometryDocument.Bone ancestor,
