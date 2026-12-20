@@ -80,9 +80,15 @@ public final class CompatHumanoidMesh extends HumanoidMesh {
         hasAuthoredBranches = auxiliaryBones.rigBindings().hasAuthoredBranches();
         hasBaseGeometry = hasGeometry(parts);
         // A parent-backed SkinnedMesh reuses the parent's parts as well as its arrays.
-        // Keep this mesh independent so the glow-only part definitions are retained.
-        glowMesh = glowParts.isEmpty() ? null
-                : new SkinnedMesh(arrays, glowParts, null, properties);
+        // Compact glow-only vertex arrays so glowMesh does not duplicate the entire base vertex buffer.
+        if (glowParts.isEmpty()) {
+            glowMesh = null;
+        } else {
+            SkinMeshCompiler.SubmeshData compactGlow =
+                    SkinMeshCompiler.compactSubmesh(arrays, glowParts);
+            glowMesh = compactGlow.parts().isEmpty() ? null
+                    : new SkinnedMesh(compactGlow.arrays(), compactGlow.parts(), null, properties);
+        }
         // Mesh membership is fixed after construction; visibility can still change.
         // Compute uploads one transform for every part, including hidden/empty ones.
         basePartCount = hasBaseGeometry ? getPartEntry().size() : 0;

@@ -5,7 +5,6 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.okitsu.ysmepicfightcompat.CompatMod;
 import net.okitsu.ysmepicfightcompat.assets.LocalModelRepository;
-import net.okitsu.ysmepicfightcompat.assets.ModelBundle;
 import net.okitsu.ysmepicfightcompat.cache.ModelDiskCache;
 import net.okitsu.ysmepicfightcompat.cache.ServerModelDiskCache;
 import net.okitsu.ysmepicfightcompat.integration.tlm.TouhouMaidSelectionAccess;
@@ -57,6 +56,7 @@ public final class ServerModelTransfers {
             new LinkedHashMap<>();
     private static final AtomicInteger GENERATION = new AtomicInteger();
     private static final int CHUNKS_PER_TICK = 16;
+    private static final AtomicInteger IMMEDIATE_BUDGET = new AtomicInteger(CHUNKS_PER_TICK);
     private static final ModelDeliveryQueue<DeliveryRequest, CompatNetwork.PreparedModelPacket>
             DELIVERIES = new ModelDeliveryQueue<>(MAX_PENDING_MODELS, ModelChunkPreparation.MAX_RETAINED_BYTES);
     private static long cachedBytes;
@@ -188,6 +188,7 @@ public final class ServerModelTransfers {
     public static void clear() {
         GENERATION.incrementAndGet();
         DELIVERIES.clear();
+        IMMEDIATE_BUDGET.set(CHUNKS_PER_TICK);
         synchronized (WAITERS) {
             WAITERS.clear();
             PENDING_BY_RECIPIENT.clear();
@@ -278,32 +279,64 @@ public final class ServerModelTransfers {
     }
 
     private static Prepared encoded(String modelId, int expectedGeneration) throws IOException {
-        byte[] sourceDigest = LocalModelRepository.contentDigest(modelId);
-        if (sourceDigest == null) {
-            ServerModelDiskCache.remove(modelId);
-            return null;
-        }
+        boolean hasMemoryEntry;
         synchronized (CACHE) {
-            Cached known = CACHE.get(modelId);
-            if (known != null && MessageDigest.isEqual(
-                    sourceDigest, known.sourceDigest())) {
-                return new Prepared(known.payloadDigest(), known.bytes());
+            hasMemoryEntry = CACHE.containsKey(modelId);
+        }
+        byte[] sourceDigest = null;
+        if (hasMemoryEntry) {
+            sourceDigest = LocalModelRepository.contentDigest(modelId);
+            if (sourceDigest == null) {
+                ServerModelDiskCache.remove(modelId);
+                synchronized (CACHE) {
+                    Cached removed = CACHE.remove(modelId);
+                    if (removed != null) {
+                        cachedBytes -= removed.bytes().length;
+                    }
+                }
+                return null;
+            }
+            synchronized (CACHE) {
+                Cached known = CACHE.get(modelId);
+                if (known != null && MessageDigest.isEqual(
+                        sourceDigest, known.sourceDigest())) {
+                    return new Prepared(known.payloadDigest(), known.bytes());
+                }
             }
         }
         Optional<ModelDiskCache.Entry> disk = ServerModelDiskCache.read(modelId);
         byte[] payload;
         byte[] payloadDigest;
-        if (disk.isPresent() && MessageDigest.isEqual(
-                sourceDigest, disk.get().validationDigest())) {
-            payload = disk.get().payload();
-            payloadDigest = disk.get().payloadDigest();
+        if (disk.isPresent()) {
+            if (sourceDigest == null) {
+                sourceDigest = LocalModelRepository.contentDigest(modelId);
+                if (sourceDigest == null) {
+                    ServerModelDiskCache.remove(modelId);
+                    return null;
+                }
+            }
+            if (MessageDigest.isEqual(sourceDigest, disk.get().validationDigest())) {
+                payload = disk.get().payload();
+                payloadDigest = disk.get().payloadDigest();
+            } else {
+                LocalModelRepository.LoadedModel loaded = LocalModelRepository.loadWithDigest(modelId);
+                if (loaded == null || loaded.model() == null || loaded.sourceDigest() == null) {
+                    ServerModelDiskCache.remove(modelId);
+                    return null;
+                }
+                sourceDigest = loaded.sourceDigest();
+                payload = GeometryTransferCodec.encode(loaded.model());
+                payloadDigest = ModelDiskCache.sha256(payload);
+                ServerModelDiskCache.write(modelId, sourceDigest, payloadDigest, payload);
+            }
         } else {
-            ModelBundle model = LocalModelRepository.load(modelId);
-            if (model == null) {
+            LocalModelRepository.LoadedModel loaded = LocalModelRepository.loadWithDigest(modelId);
+            if (loaded == null || loaded.model() == null || loaded.sourceDigest() == null) {
                 ServerModelDiskCache.remove(modelId);
                 return null;
             }
-            payload = GeometryTransferCodec.encode(model);
+            sourceDigest = loaded.sourceDigest();
+            payload = GeometryTransferCodec.encode(loaded.model());
             payloadDigest = ModelDiskCache.sha256(payload);
             ServerModelDiskCache.write(modelId, sourceDigest, payloadDigest, payload);
         }
@@ -389,7 +422,9 @@ public final class ServerModelTransfers {
                         return;
                     }
                     // Publication holds no game objects beyond the immutable recipient handles.
-                    DELIVERIES.publish(reservation, recipients, packets);
+                    if (DELIVERIES.publish(reservation, recipients, packets)) {
+                        server.execute(() -> drainImmediate(server));
+                    }
                 } catch (Throwable exception) {
                     DELIVERIES.cancel(reservation);
                     CompatMod.LOG.warn("YSM-EF Compat: failed to prepare model chunks '{}'",
@@ -403,25 +438,51 @@ public final class ServerModelTransfers {
 
     /** Game-state checks and bounded packet submission stay on the server tick thread. */
     public static void tick(MinecraftServer server) {
+        int remaining = IMMEDIATE_BUDGET.getAndSet(CHUNKS_PER_TICK);
+        if (remaining <= 0) {
+            return;
+        }
         try {
-            DELIVERIES.drain(CHUNKS_PER_TICK, (delivery, packet) -> {
-                if (delivery.server() != server || delivery.generation() != GENERATION.get()) {
-                    return false;
-                }
-                Request request = delivery.request();
-                ServerPlayer player = server.getPlayerList().getPlayer(request.recipientUuid());
-                if (!CompatNetwork.isConnected(player)
-                        || player.connection != request.recipientConnection()
-                        || !authorizedSelection(player, request.sourceEntityId(),
-                        request.sourceEntityUuid(), delivery.modelId())) {
-                    return false;
-                }
-                CompatNetwork.sendPreparedModelChunk(player, packet);
-                return true;
-            });
+            drainPackets(server, remaining);
         } catch (RuntimeException exception) {
             CompatMod.LOG.warn("YSM-EF Compat: model packet delivery failed", exception);
         }
+    }
+
+    private static void drainImmediate(MinecraftServer server) {
+        int budget = IMMEDIATE_BUDGET.get();
+        if (budget <= 0) {
+            return;
+        }
+        try {
+            int drained = drainPackets(server, budget);
+            if (drained > 0) {
+                IMMEDIATE_BUDGET.updateAndGet(current -> Math.max(0, current - drained));
+            }
+        } catch (RuntimeException exception) {
+            CompatMod.LOG.warn("YSM-EF Compat: model packet delivery failed", exception);
+        }
+    }
+
+    private static int drainPackets(MinecraftServer server, int maxPackets) {
+        if (maxPackets <= 0) {
+            return 0;
+        }
+        return DELIVERIES.drain(maxPackets, (delivery, packet) -> {
+            if (delivery.server() != server || delivery.generation() != GENERATION.get()) {
+                return false;
+            }
+            Request request = delivery.request();
+            ServerPlayer player = server.getPlayerList().getPlayer(request.recipientUuid());
+            if (!CompatNetwork.isConnected(player)
+                    || player.connection != request.recipientConnection()
+                    || !authorizedSelection(player, request.sourceEntityId(),
+                    request.sourceEntityUuid(), delivery.modelId())) {
+                return false;
+            }
+            CompatNetwork.sendPreparedModelChunk(player, packet);
+            return true;
+        });
     }
 
     private static void discardWaiters(String modelId, int expectedGeneration) {
