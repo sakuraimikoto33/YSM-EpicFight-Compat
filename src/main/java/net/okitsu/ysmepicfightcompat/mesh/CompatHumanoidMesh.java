@@ -188,6 +188,18 @@ public final class CompatHumanoidMesh extends HumanoidMesh {
         return parallelAnimations.itemSwitchOwnsPose(entity, renderingInInventory);
     }
 
+    /** Whether an active roulette animation currently owns the complete YSM body pose. */
+    public boolean rouletteOwnsPose(LivingEntity entity, float partialTick,
+                                    boolean renderingInInventory) {
+        return parallelAnimations.rouletteOwnsPose(entity, partialTick,
+                renderingInInventory);
+    }
+
+    /** Whether a mounted/sitting YSM state currently owns the complete YSM body pose. */
+    public boolean mountedOwnsPose(LivingEntity entity, boolean renderingInInventory) {
+        return parallelAnimations.mountedOwnsPose(entity, renderingInInventory);
+    }
+
     /** Returns the current model-space pose of a held-item locator when one was derived. */
     @Nullable
     public OpenMatrix4f heldItemPose(@Nullable Armature armature,

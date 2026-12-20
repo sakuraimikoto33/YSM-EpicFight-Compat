@@ -94,16 +94,17 @@ public final class CombatPlayerRenderer extends PHumanoidRenderer<
         boolean epicFightActionActive =
                 EpicFightPoseOwnership.actionOwnsPose(entity, patch);
         float epicModelYaw = patch.getAccurateYRot(partialTick);
-        boolean ysmModAnimation = configuredModAnimation(entity, partialTick);
-        MovementAnimationType ysmMovement = ysmModAnimation ? null : configuredFullBodyMovement(
+        boolean ysmDirectFullBody = configuredModAnimation(entity, partialTick)
+                || configuredDirectFullBodyPose(entity, partialTick, epicFightActionActive);
+        MovementAnimationType ysmMovement = ysmDirectFullBody ? null : configuredFullBodyMovement(
                 entity, epicFightActionActive);
         Float ladderYaw = isLadderMovement(ysmMovement)
                 ? officialLadderYaw(entity) : null;
-        float renderedModelYaw = ysmModAnimation || usesOfficialBodyYaw(ysmMovement)
+        float renderedModelYaw = ysmDirectFullBody || usesOfficialBodyYaw(ysmMovement)
                 ? officialBodyYaw(entity.yBodyRotO, entity.yBodyRot, partialTick)
                 : ladderYaw == null ? epicModelYaw : ladderYaw;
         RenderFrameContext.Frame scope = RenderFrameContext.pushThirdPerson(
-                entity, renderedModelYaw, epicFightActionActive, ysmMovement, ysmModAnimation);
+                entity, renderedModelYaw, epicFightActionActive, ysmMovement, ysmDirectFullBody);
         try {
             super.render(entity, patch, renderer, buffers, matrices, light, partialTick);
         } finally {
@@ -114,11 +115,11 @@ public final class CombatPlayerRenderer extends PHumanoidRenderer<
     /**
      * Epic Fight owns the outer model transform even when a configured official-YSM
      * movement clip owns every model bone. Reproduce only the outer transforms that
-     * official YSM owns: creative-flight and crawl body yaw, ladder-facing yaw, and
-     * removal of Epic Fight's extra swimming pitch. Crawl clips use the difference
-     * between that body yaw and the head yaw to bend the upper body while leaving the
-     * lower body on the movement heading. The model-authored Root and Head tracks
-     * remain untouched, and actions retain Epic Fight's orientation unchanged.
+     * official YSM owns: creative-flight, crawl, roulette, and mounted body yaw,
+     * ladder-facing yaw, and removal of Epic Fight's extra swimming pitch. Crawl clips
+     * use the difference between that body yaw and the head yaw to bend the upper body
+     * while leaving the lower body on the movement heading. The model-authored Root and
+     * Head tracks remain untouched, and actions retain Epic Fight's orientation unchanged.
      */
     @Override
     public void mulPoseStack(
@@ -153,6 +154,33 @@ public final class CombatPlayerRenderer extends PHumanoidRenderer<
         if (selection == null) return false;
         CompatHumanoidMesh mesh = CombatMeshCache.readyMesh(selection.modelId());
         return mesh != null && mesh.modAnimationOwnsPose(entity, partialTick);
+    }
+
+    private static boolean configuredDirectFullBodyPose(
+            AbstractClientPlayer entity, float partialTick, boolean epicFightActionActive) {
+        if (epicFightActionActive || !CombatMeshResolver.hasReadyMesh(entity)) {
+            return false;
+        }
+        PlayerSelectionResolver.Selection selection = PlayerSelectionResolver.current(entity);
+        if (selection == null) {
+            return false;
+        }
+        CompatHumanoidMesh mesh = CombatMeshCache.readyMesh(selection.modelId());
+        if (mesh == null) {
+            return false;
+        }
+        boolean inventory = InventoryRenderScope.pending(entity);
+        return shouldUseOfficialDirectFullBodyYaw(
+                mesh.rouletteOwnsPose(entity, partialTick, inventory),
+                mesh.mountedOwnsPose(entity, inventory),
+                epicFightActionActive, true);
+    }
+
+    static boolean shouldUseOfficialDirectFullBodyYaw(
+            boolean rouletteOwnsPose, boolean mountedOwnsPose,
+            boolean epicFightActionActive, boolean readyMesh) {
+        return readyMesh && !epicFightActionActive
+                && (rouletteOwnsPose || mountedOwnsPose);
     }
 
     @Nullable

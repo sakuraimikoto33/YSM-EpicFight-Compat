@@ -138,6 +138,20 @@ final class CombatPlayerRendererTest {
                 CombatPlayerRenderer.epicSwimPitch(1.0F, 30.0F, false), 0.0001F);
     }
 
+    @Test
+    void directFullBodyPosesAlignOuterModelYawExceptDuringEpicFightActions() {
+        assertTrue(CombatPlayerRenderer.shouldUseOfficialDirectFullBodyYaw(
+                true, false, false, true));
+        assertTrue(CombatPlayerRenderer.shouldUseOfficialDirectFullBodyYaw(
+                false, true, false, true));
+        assertFalse(CombatPlayerRenderer.shouldUseOfficialDirectFullBodyYaw(
+                true, true, true, true));
+        assertFalse(CombatPlayerRenderer.shouldUseOfficialDirectFullBodyYaw(
+                true, false, false, false));
+        assertFalse(CombatPlayerRenderer.shouldUseOfficialDirectFullBodyYaw(
+                false, false, false, true));
+    }
+
     private static void assertFinalModelYaw(float epicYaw, float officialYaw) {
         float correction = CombatPlayerRenderer.outerYawCorrection(
                 epicYaw, officialYaw);
