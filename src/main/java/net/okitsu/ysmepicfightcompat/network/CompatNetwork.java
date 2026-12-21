@@ -37,7 +37,6 @@ import net.okitsu.ysmepicfightcompat.network.message.SubEntityPreferenceQueryMes
 import net.okitsu.ysmepicfightcompat.network.message.SubEntityPreferenceSnapshotMessage;
 import net.okitsu.ysmepicfightcompat.network.message.SubEntityPreferenceUpdateMessage;
 
-import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 

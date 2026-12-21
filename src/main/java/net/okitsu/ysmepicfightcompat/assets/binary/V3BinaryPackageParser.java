@@ -2,7 +2,6 @@ package net.okitsu.ysmepicfightcompat.assets.binary;
 
 import net.okitsu.ysmepicfightcompat.animation.AnimationClip;
 import net.okitsu.ysmepicfightcompat.animation.AnimationController;
-import net.okitsu.ysmepicfightcompat.animation.BedrockAnimationParser;
 import net.okitsu.ysmepicfightcompat.assets.ModelBundle;
 import net.okitsu.ysmepicfightcompat.assets.ModelFunctionAssets;
 import net.okitsu.ysmepicfightcompat.geometry.GeometryDocument;
