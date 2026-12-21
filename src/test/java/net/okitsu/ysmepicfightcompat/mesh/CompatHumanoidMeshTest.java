@@ -27,6 +27,15 @@ class CompatHumanoidMeshTest {
     }
 
     @Test
+    void guiPreviewsAlwaysUseBufferedCpuSkinning() {
+        assertTrue(CompatHumanoidMesh.usesComputeSkinning(true, true, true, false));
+        assertFalse(CompatHumanoidMesh.usesComputeSkinning(true, true, true, true));
+        assertFalse(CompatHumanoidMesh.usesComputeSkinning(true, false, true, true));
+        assertFalse(CompatHumanoidMesh.usesComputeSkinning(false, true, true, true));
+        assertFalse(CompatHumanoidMesh.usesComputeSkinning(true, true, false, true));
+    }
+
+    @Test
     void computeCapacityUsesActualPosesAndAllowsMoreThan256Parts() {
         assertTrue(CompatHumanoidMesh.withinComputePoseCapacity(556, 443, 0));
         assertTrue(CompatHumanoidMesh.withinComputePoseCapacity(557, 443, 0));
