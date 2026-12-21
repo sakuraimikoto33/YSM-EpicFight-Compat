@@ -10,11 +10,12 @@ import net.okitsu.ysmepicfightcompat.network.message.ScriptSyncRequestMessage;
 import net.okitsu.ysmepicfightcompat.network.message.ScriptSyncSnapshotMessage;
 import net.okitsu.ysmepicfightcompat.render.PlayerSelectionResolver;
 
+import java.lang.ref.ReferenceQueue;
 import java.lang.ref.WeakReference;
 import java.util.ArrayDeque;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
-import java.util.WeakHashMap;
 
 /** Render-thread delivery of authenticated numeric sync events into a matching live model. */
 public final class ClientScriptEvents {
@@ -29,7 +30,8 @@ public final class ClientScriptEvents {
                            ScriptSyncSnapshotMessage snapshot, long receivedAt) {
     }
 
-    private static final Map<LivingEntity, Binding> BINDINGS = new WeakHashMap<>();
+    private static final Map<WeakIdentityKey<LivingEntity>, Binding> BINDINGS = new HashMap<>();
+    private static final ReferenceQueue<LivingEntity> COLLECTED_BINDINGS = new ReferenceQueue<>();
     private static final ArrayDeque<Pending> PENDING = new ArrayDeque<>();
 
     private ClientScriptEvents() {
@@ -40,7 +42,9 @@ public final class ClientScriptEvents {
         if (entity == null || runtime == null || modelId == null || modelId.isBlank()) {
             return;
         }
-        Binding binding = BINDINGS.computeIfAbsent(entity, ignored -> new Binding());
+        pruneBindings();
+        Binding binding = BINDINGS.computeIfAbsent(
+                new WeakIdentityKey<>(entity, COLLECTED_BINDINGS), ignored -> new Binding());
         MolangScriptRuntime previous = binding.runtime.get();
         if (previous != null && previous != runtime) {
             previous.syncSender(null);
@@ -62,7 +66,9 @@ public final class ClientScriptEvents {
         if (!(client.level.getEntity(message.entityId()) instanceof Player entity)) {
             return;
         }
-        Binding binding = BINDINGS.computeIfAbsent(entity, ignored -> new Binding());
+        pruneBindings();
+        Binding binding = BINDINGS.computeIfAbsent(
+                new WeakIdentityKey<>(entity, COLLECTED_BINDINGS), ignored -> new Binding());
         if (!ScriptSyncValues.accepts(message.entityId(), message.entityUuid(),
                 message.modelId(), message.sequence(), entity.getId(), entity.getUUID(),
                 selectedModel(entity), binding.lastSequence)) {
@@ -82,7 +88,11 @@ public final class ClientScriptEvents {
     }
 
     public static synchronized void unbind(LivingEntity entity, MolangScriptRuntime runtime) {
-        Binding binding = BINDINGS.get(entity);
+        pruneBindings();
+        if (entity == null) {
+            return;
+        }
+        Binding binding = BINDINGS.get(new WeakIdentityKey<>(entity, null));
         if (binding != null && binding.runtime.get() == runtime) {
             binding.runtime.clear();
             runtime.syncSender(null);
@@ -102,7 +112,8 @@ public final class ClientScriptEvents {
                 || !MolangScriptRuntime.validSync(arguments)) {
             return;
         }
-        Binding binding = BINDINGS.get(entity);
+        pruneBindings();
+        Binding binding = BINDINGS.get(new WeakIdentityKey<>(entity, null));
         if (binding == null || binding.runtime.get() != runtime.get()
                 || !modelId.equals(binding.modelId)
                 || !ScriptSyncValues.selectedModel(modelId, selectedModel(entity))
@@ -129,7 +140,8 @@ public final class ClientScriptEvents {
                 iterator.remove();
                 continue;
             }
-            Binding binding = BINDINGS.get(entity);
+            pruneBindings();
+            Binding binding = BINDINGS.get(new WeakIdentityKey<>(entity, null));
             MolangScriptRuntime runtime = binding == null ? null : binding.runtime.get();
             if (runtime != null && message.modelId().equals(binding.modelId)) {
                 runtime.enqueueSync(message.arguments());
@@ -155,6 +167,14 @@ public final class ClientScriptEvents {
             }
         }
         BINDINGS.clear();
+        pruneBindings();
         PENDING.clear();
+    }
+
+    private static void pruneBindings() {
+        for (var collected = COLLECTED_BINDINGS.poll(); collected != null;
+             collected = COLLECTED_BINDINGS.poll()) {
+            BINDINGS.remove(collected);
+        }
     }
 }

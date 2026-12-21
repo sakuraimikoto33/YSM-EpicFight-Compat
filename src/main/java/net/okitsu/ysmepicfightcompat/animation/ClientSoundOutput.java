@@ -24,15 +24,16 @@ import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.lang.reflect.Method;
+import java.lang.ref.ReferenceQueue;
 import java.lang.ref.WeakReference;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
 
 /** Plays model-local tracks through official YSM's in-memory audio decoder/cache. */
@@ -71,7 +72,8 @@ final class ClientSoundOutput {
     private record ActiveSound(String modelId, String scope, String id, EntitySound instance) {
     }
 
-    private static final Map<LivingEntity, List<ActiveSound>> ACTIVE = new WeakHashMap<>();
+    private static final Map<WeakIdentityKey<LivingEntity>, List<ActiveSound>> ACTIVE = new HashMap<>();
+    private static final ReferenceQueue<LivingEntity> COLLECTED_ENTITIES = new ReferenceQueue<>();
     private static volatile Handles handles;
     private static volatile boolean resolved;
 
@@ -116,8 +118,10 @@ final class ClientSoundOutput {
         if (entity == null || request == null || !RenderSystem.isOnRenderThreadOrInit()) {
             return false;
         }
+        pruneActive();
         String targetScope = request.global() ? GLOBAL_SCOPE : normalizedScope(scope);
-        List<ActiveSound> sounds = ACTIVE.computeIfAbsent(entity, ignored -> new ArrayList<>());
+        WeakIdentityKey<LivingEntity> entityKey = new WeakIdentityKey<>(entity, COLLECTED_ENTITIES);
+        List<ActiveSound> sounds = ACTIVE.computeIfAbsent(entityKey, ignored -> new ArrayList<>());
         prune(sounds);
         if (sounds.size() >= MAX_ACTIVE_PER_ENTITY) {
             return false;
@@ -136,7 +140,7 @@ final class ClientSoundOutput {
         EntitySound instance = create(entity, modelId, request);
         if (instance == null) {
             if (sounds.isEmpty()) {
-                ACTIVE.remove(entity);
+                ACTIVE.remove(entityKey);
             }
             return false;
         }
@@ -149,8 +153,13 @@ final class ClientSoundOutput {
 
     static synchronized boolean stop(LivingEntity entity, String modelId,
                                      String scope, String id, boolean global) {
-        List<ActiveSound> sounds = ACTIVE.get(entity);
-        if (sounds == null || id == null) {
+        pruneActive();
+        if (entity == null || id == null) {
+            return false;
+        }
+        WeakIdentityKey<LivingEntity> key = new WeakIdentityKey<>(entity, null);
+        List<ActiveSound> sounds = ACTIVE.get(key);
+        if (sounds == null) {
             return false;
         }
         String owner = modelId == null ? "" : modelId;
@@ -165,7 +174,7 @@ final class ClientSoundOutput {
         release(existing.instance());
         sounds.remove(existing);
         if (sounds.isEmpty()) {
-            ACTIVE.remove(entity);
+            ACTIVE.remove(key);
         }
         return true;
     }
@@ -189,11 +198,12 @@ final class ClientSoundOutput {
     }
 
     static synchronized void stopModel(String modelId) {
+        pruneActive();
         if (modelId == null) {
             return;
         }
-        for (LivingEntity entity : List.copyOf(ACTIVE.keySet())) {
-            stopMatching(entity, active -> active.modelId().equals(modelId));
+        for (WeakIdentityKey<LivingEntity> key : List.copyOf(ACTIVE.keySet())) {
+            stopMatching(key, active -> active.modelId().equals(modelId));
         }
     }
 
@@ -208,6 +218,7 @@ final class ClientSoundOutput {
         ACTIVE.values().forEach(sounds -> sounds.forEach(
                 active -> release(active.instance())));
         ACTIVE.clear();
+        pruneActive();
         handles = null;
         resolved = false;
     }
@@ -340,7 +351,16 @@ final class ClientSoundOutput {
 
     private static void stopMatching(LivingEntity entity,
                                      java.util.function.Predicate<ActiveSound> predicate) {
-        List<ActiveSound> sounds = ACTIVE.get(entity);
+        pruneActive();
+        if (entity == null) {
+            return;
+        }
+        stopMatching(new WeakIdentityKey<>(entity, null), predicate);
+    }
+
+    private static void stopMatching(WeakIdentityKey<LivingEntity> key,
+                                     java.util.function.Predicate<ActiveSound> predicate) {
+        List<ActiveSound> sounds = ACTIVE.get(key);
         if (sounds == null) {
             return;
         }
@@ -353,7 +373,17 @@ final class ClientSoundOutput {
             }
         }
         if (sounds.isEmpty()) {
-            ACTIVE.remove(entity);
+            ACTIVE.remove(key);
+        }
+    }
+
+    private static void pruneActive() {
+        for (var collected = COLLECTED_ENTITIES.poll(); collected != null;
+             collected = COLLECTED_ENTITIES.poll()) {
+            List<ActiveSound> sounds = ACTIVE.remove(collected);
+            if (sounds != null) {
+                sounds.forEach(active -> release(active.instance()));
+            }
         }
     }
 

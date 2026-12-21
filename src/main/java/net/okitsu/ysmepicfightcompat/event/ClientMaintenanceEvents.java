@@ -67,6 +67,15 @@ public final class ClientMaintenanceEvents {
     }
 
     @SubscribeEvent
+    public static void playerCloned(ClientPlayerNetworkEvent.Clone event) {
+        Player oldPlayer = event.getOldPlayer();
+        if (oldPlayer == null || oldPlayer == event.getNewPlayer()) {
+            return;
+        }
+        releaseLivingEntity(oldPlayer);
+    }
+
+    @SubscribeEvent
     public static void playerLeftLevel(EntityLeaveLevelEvent event) {
         if (!event.getLevel().isClientSide()) {
             return;
@@ -75,16 +84,21 @@ public final class ClientMaintenanceEvents {
         ClientModelTransfers.removeSource(removed.getId(), removed.getUUID());
         RemoteSubEntityModelPreferences.remove(removed.getUUID());
         if (removed instanceof LivingEntity entity) {
-            ClientShieldBlockState.remove(entity);
-            CombatMeshCache.releaseEntity(entity);
-            if (TouhouMaidSelectionAccess.isSupportedMaid(entity)) {
-                RemoteMaidPreferences.remove(entity.getUUID());
-            }
-            if (entity instanceof Player player) {
-                OfficialConfigurationVariables.reset(player);
-                OfficialGroundSpeedQuery.remove(player);
-                OfficialClientModelSelection.remove(player);
-            }
+            releaseLivingEntity(entity);
+        }
+    }
+
+    private static void releaseLivingEntity(LivingEntity entity) {
+        ClientShieldBlockState.remove(entity);
+        CombatMeshCache.releaseEntity(entity);
+        if (TouhouMaidSelectionAccess.isSupportedMaid(entity)) {
+            RemoteMaidPreferences.remove(entity.getUUID());
+        }
+        if (entity instanceof Player player) {
+            OfficialConfigurationVariables.reset(player);
+            OfficialRoamingVariables.remove(player);
+            OfficialGroundSpeedQuery.remove(player);
+            OfficialClientModelSelection.remove(player);
         }
     }
 

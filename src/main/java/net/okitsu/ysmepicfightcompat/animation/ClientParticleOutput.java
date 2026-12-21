@@ -8,14 +8,15 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.phys.Vec3;
 
-import java.util.Collections;
+import java.lang.ref.ReferenceQueue;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Random;
-import java.util.WeakHashMap;
 
 /** Bounded client-side implementation of official YSM's particle Molang helpers. */
 final class ClientParticleOutput {
@@ -34,8 +35,9 @@ final class ClientParticleOutput {
                     return size() > MAX_CACHE_ENTRIES;
                 }
             });
-    private static final Map<LivingEntity, Map<Scope, List<BoundParticle>>> SCOPES =
-            new WeakHashMap<>();
+    private static final Map<WeakIdentityKey<LivingEntity>, Map<Scope, List<BoundParticle>>> SCOPES =
+            new HashMap<>();
+    private static final ReferenceQueue<LivingEntity> COLLECTED_ENTITIES = new ReferenceQueue<>();
 
     private record Scope(String modelId, String name) {
     }
@@ -93,15 +95,22 @@ final class ClientParticleOutput {
         if (created == null || (!scoped && !effect.bindToActor())) {
             return created != null;
         }
+        pruneScopes();
         Scope normalizedScope = scope(modelId, scope);
-        SCOPES.computeIfAbsent(entity, ignored -> new LinkedHashMap<>())
+        SCOPES.computeIfAbsent(new WeakIdentityKey<>(entity, COLLECTED_ENTITIES),
+                        ignored -> new LinkedHashMap<>())
                 .computeIfAbsent(normalizedScope, ignored -> new ArrayList<>())
                 .add(new BoundParticle(created, effect.locator(), effect.bindToActor()));
         return true;
     }
 
     static void update(LivingEntity entity) {
-        Map<Scope, List<BoundParticle>> scopes = SCOPES.get(entity);
+        pruneScopes();
+        if (entity == null) {
+            return;
+        }
+        WeakIdentityKey<LivingEntity> key = new WeakIdentityKey<>(entity, null);
+        Map<Scope, List<BoundParticle>> scopes = SCOPES.get(key);
         if (scopes == null) {
             return;
         }
@@ -119,12 +128,17 @@ final class ClientParticleOutput {
         }));
         scopes.values().removeIf(List::isEmpty);
         if (scopes.isEmpty()) {
-            SCOPES.remove(entity);
+            SCOPES.remove(key);
         }
     }
 
     static void stopScope(LivingEntity entity, String modelId, String scope) {
-        Map<Scope, List<BoundParticle>> scopes = SCOPES.get(entity);
+        pruneScopes();
+        if (entity == null) {
+            return;
+        }
+        WeakIdentityKey<LivingEntity> key = new WeakIdentityKey<>(entity, null);
+        Map<Scope, List<BoundParticle>> scopes = SCOPES.get(key);
         if (scopes == null) {
             return;
         }
@@ -133,12 +147,16 @@ final class ClientParticleOutput {
             particles.forEach(bound -> bound.particle().remove());
         }
         if (scopes.isEmpty()) {
-            SCOPES.remove(entity);
+            SCOPES.remove(key);
         }
     }
 
     static void stopAll(LivingEntity entity) {
-        Map<Scope, List<BoundParticle>> scopes = SCOPES.remove(entity);
+        pruneScopes();
+        if (entity == null) {
+            return;
+        }
+        Map<Scope, List<BoundParticle>> scopes = SCOPES.remove(new WeakIdentityKey<>(entity, null));
         if (scopes != null) {
             scopes.values().forEach(particles ->
                     particles.forEach(bound -> bound.particle().remove()));
@@ -146,8 +164,13 @@ final class ClientParticleOutput {
     }
 
     static void stopModel(LivingEntity entity, String modelId) {
-        Map<Scope, List<BoundParticle>> scopes = SCOPES.get(entity);
-        if (scopes == null || modelId == null) {
+        pruneScopes();
+        if (entity == null || modelId == null) {
+            return;
+        }
+        WeakIdentityKey<LivingEntity> key = new WeakIdentityKey<>(entity, null);
+        Map<Scope, List<BoundParticle>> scopes = SCOPES.get(key);
+        if (scopes == null) {
             return;
         }
         List<Scope> owned = scopes.keySet().stream()
@@ -159,7 +182,7 @@ final class ClientParticleOutput {
             }
         }
         if (scopes.isEmpty()) {
-            SCOPES.remove(entity);
+            SCOPES.remove(key);
         }
     }
 
@@ -168,6 +191,18 @@ final class ClientParticleOutput {
         SCOPES.values().forEach(scopes -> scopes.values().forEach(particles ->
                 particles.forEach(bound -> bound.particle().remove())));
         SCOPES.clear();
+        pruneScopes();
+    }
+
+    private static void pruneScopes() {
+        for (var collected = COLLECTED_ENTITIES.poll(); collected != null;
+             collected = COLLECTED_ENTITIES.poll()) {
+            Map<Scope, List<BoundParticle>> scopes = SCOPES.remove(collected);
+            if (scopes != null) {
+                scopes.values().forEach(particles ->
+                        particles.forEach(bound -> bound.particle().remove()));
+            }
+        }
     }
 
     private static Scope scope(String modelId, String name) {

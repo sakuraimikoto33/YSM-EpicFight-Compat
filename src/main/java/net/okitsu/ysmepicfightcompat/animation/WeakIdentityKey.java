@@ -5,10 +5,10 @@ import java.lang.ref.WeakReference;
 import java.util.Objects;
 
 /** Weak map key that never conflates entities with equal/reused Minecraft entity IDs. */
-final class WeakIdentityKey<T> extends WeakReference<T> {
+public final class WeakIdentityKey<T> extends WeakReference<T> {
     private final int identityHash;
 
-    WeakIdentityKey(T target, ReferenceQueue<? super T> queue) {
+    public WeakIdentityKey(T target, ReferenceQueue<? super T> queue) {
         super(Objects.requireNonNull(target), queue);
         identityHash = System.identityHashCode(target);
     }

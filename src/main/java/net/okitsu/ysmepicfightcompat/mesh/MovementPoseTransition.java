@@ -2,14 +2,16 @@ package net.okitsu.ysmepicfightcompat.mesh;
 
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.LivingEntity;
+import net.okitsu.ysmepicfightcompat.animation.WeakIdentityKey;
 import yesman.epicfight.api.utils.math.OpenMatrix4f;
 
 import javax.annotation.Nullable;
+import java.lang.ref.ReferenceQueue;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.WeakHashMap;
 
 /** Smooths YSM pose ownership changes without delaying Epic Fight actions. */
 final class MovementPoseTransition {
@@ -17,7 +19,8 @@ final class MovementPoseTransition {
     private static final double TIME_EPSILON = 1.0E-6D;
     private static final double MAX_UNOBSERVED_TICKS = 20.0D;
 
-    private final Map<LivingEntity, EntityChannels> channels = new WeakHashMap<>();
+    private final Map<WeakIdentityKey<LivingEntity>, EntityChannels> channels = new HashMap<>();
+    private final ReferenceQueue<LivingEntity> collectedEntities = new ReferenceQueue<>();
 
     Set<InteractionHand> apply(
             LivingEntity entity, boolean firstPerson, double animationTicks,
@@ -37,12 +40,33 @@ final class MovementPoseTransition {
         if (entity == null || poses == null || complete == null) {
             return Set.of();
         }
+        prune();
         EntityChannels entityChannels = channels.computeIfAbsent(
-                entity, ignored -> new EntityChannels());
+                new WeakIdentityKey<>(entity, collectedEntities),
+                ignored -> new EntityChannels());
         Channel channel = entityChannels.channel(firstPerson, renderingInInventory);
         return channel.apply(animationTicks,
                 epicFightActionActive ? null : movementPoseKey,
                 itemSwitchHands, epicFightActionActive, poses, complete);
+    }
+
+    void releaseEntity(@Nullable LivingEntity entity) {
+        prune();
+        if (entity != null) {
+            channels.remove(new WeakIdentityKey<>(entity, null));
+        }
+    }
+
+    void clear() {
+        channels.clear();
+        prune();
+    }
+
+    private void prune() {
+        for (var collected = collectedEntities.poll(); collected != null;
+             collected = collectedEntities.poll()) {
+            channels.remove(collected);
+        }
     }
 
     static final class EntityChannels {

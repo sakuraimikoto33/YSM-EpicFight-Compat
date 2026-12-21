@@ -14,6 +14,7 @@ import net.okitsu.ysmmapping.api.YsmSymbols;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
+import java.lang.ref.ReferenceQueue;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -41,6 +42,9 @@ public final class OfficialRoamingVariables {
             YsmSymbols.ANIMATION_CONTEXT_ROAMING_PROVIDER_BINDER,
             YsmSymbols.PLAYER_STATE_ROAMING_NAME_HASHER);
     private static final View MISSING_VIEW = new View(null, null);
+    private static final Map<WeakIdentityKey<Player>, WeakReference<Object>> CLIENT_CAPABILITIES =
+            new HashMap<>();
+    private static final ReferenceQueue<Player> COLLECTED_PLAYERS = new ReferenceQueue<>();
     private static final Map<UUID, WeakReference<Object>> CAPABILITIES =
             new ConcurrentHashMap<>();
     private static final AtomicBoolean REGISTRATION_LOGGED = new AtomicBoolean();
@@ -126,12 +130,19 @@ public final class OfficialRoamingVariables {
     public static void register(Player player, Object capability) {
         if (player != null && capability != null) {
             OfficialConfigurationVariables.reset(player);
-            CAPABILITIES.put(player.getUUID(), new WeakReference<>(capability));
-            if (player.level().isClientSide()) {
+            if (player.level() != null && player.level().isClientSide()) {
+                synchronized (CLIENT_CAPABILITIES) {
+                    pruneClientCapabilities();
+                    CLIENT_CAPABILITIES.put(new WeakIdentityKey<>(player, COLLECTED_PLAYERS),
+                            new WeakReference<>(capability));
+                }
+                CAPABILITIES.put(player.getUUID(), new WeakReference<>(capability));
                 synchronized (NATIVE_PLAYERS) {
                     NATIVE_PLAYERS.put(new WeakIdentityKey<>(player, null),
                             new NativePlayerState(player, capability));
                 }
+            } else {
+                CAPABILITIES.putIfAbsent(player.getUUID(), new WeakReference<>(capability));
             }
             if (REGISTRATION_LOGGED.compareAndSet(false, true)) {
                 CompatMod.LOG.info(
@@ -140,16 +151,23 @@ public final class OfficialRoamingVariables {
         }
     }
 
-    static View view(LivingEntity entity) {
-        if (!(entity instanceof Player player)) {
-            return MISSING_VIEW;
+    public static void remove(Player player) {
+        if (player == null) {
+            return;
         }
-        WeakReference<Object> reference = CAPABILITIES.get(player.getUUID());
-        Object capability = reference == null ? null : reference.get();
+        WeakIdentityKey<Player> key = new WeakIdentityKey<>(player, null);
+        synchronized (CLIENT_CAPABILITIES) {
+            pruneClientCapabilities();
+            CLIENT_CAPABILITIES.remove(key);
+        }
+        synchronized (NATIVE_PLAYERS) {
+            NATIVE_PLAYERS.remove(key);
+        }
+    }
+
+    static View view(LivingEntity entity) {
+        Object capability = capability(entity);
         if (capability == null) {
-            if (reference != null) {
-                CAPABILITIES.remove(player.getUUID(), reference);
-            }
             return MISSING_VIEW;
         }
         Access current = access();
@@ -214,6 +232,10 @@ public final class OfficialRoamingVariables {
     }
 
     public static void clear() {
+        synchronized (CLIENT_CAPABILITIES) {
+            CLIENT_CAPABILITIES.clear();
+            pruneClientCapabilities();
+        }
         synchronized (NATIVE_PLAYERS) {
             NATIVE_PLAYERS.clear();
         }
@@ -384,12 +406,31 @@ public final class OfficialRoamingVariables {
         if (!(entity instanceof Player player)) {
             return null;
         }
+        synchronized (CLIENT_CAPABILITIES) {
+            pruneClientCapabilities();
+            WeakIdentityKey<Player> key = new WeakIdentityKey<>(player, null);
+            WeakReference<Object> clientRef = CLIENT_CAPABILITIES.get(key);
+            Object clientCap = clientRef == null ? null : clientRef.get();
+            if (clientCap != null) {
+                return clientCap;
+            }
+            if (clientRef != null) {
+                CLIENT_CAPABILITIES.remove(key, clientRef);
+            }
+        }
         WeakReference<Object> reference = CAPABILITIES.get(player.getUUID());
         Object capability = reference == null ? null : reference.get();
         if (capability == null && reference != null) {
             CAPABILITIES.remove(player.getUUID(), reference);
         }
         return capability;
+    }
+
+    private static void pruneClientCapabilities() {
+        for (var collected = COLLECTED_PLAYERS.poll(); collected != null;
+             collected = COLLECTED_PLAYERS.poll()) {
+            CLIENT_CAPABILITIES.remove(collected);
+        }
     }
 
     private static Object invokeValue(MethodHandle getter, Object provider, int hash) {

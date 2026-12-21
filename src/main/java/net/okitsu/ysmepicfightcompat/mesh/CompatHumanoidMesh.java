@@ -157,11 +157,17 @@ public final class CompatHumanoidMesh extends HumanoidMesh {
     /** Drops sounds, particles, and controller state owned by one unloaded entity. */
     public void releaseAnimationState(LivingEntity entity) {
         parallelAnimations.releaseEntity(entity);
+        if (movementPoseTransition != null) {
+            movementPoseTransition.releaseEntity(entity);
+        }
     }
 
     /** Drops all entity-scoped outputs before this converted mesh leaves the cache. */
     public void releaseAllAnimationStates() {
         parallelAnimations.releaseAllEntities();
+        if (movementPoseTransition != null) {
+            movementPoseTransition.clear();
+        }
     }
 
     /** Returns whether an authored custom-bow action owns this model's complete pose. */
