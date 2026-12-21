@@ -98,6 +98,20 @@ class EntityAnimationEnvironmentTest {
     }
 
     @Test
+    void inventoryPreviewRotationsIgnoreStaleWorldPreviousTickValues() {
+        assertEquals(0.0F,
+                EntityAnimationEnvironment.sampledYawSpeed(180.0F, 0.0F, true));
+        assertEquals(-1800.0F,
+                EntityAnimationEnvironment.sampledYawSpeed(0.0F, 90.0F, false));
+        assertEquals(180.0F,
+                EntityAnimationEnvironment.sampledRotation(0.0F, 180.0F, 0.25F, true, true));
+        assertEquals(0.0F,
+                EntityAnimationEnvironment.sampledRotation(40.0F, 0.0F, 0.25F, true, false));
+        assertEquals(30.0F,
+                EntityAnimationEnvironment.sampledRotation(40.0F, 0.0F, 0.25F, false, false));
+    }
+
+    @Test
     void customBowAimUsesProjectileYawLocallyAndInterpolatedViewRemotely() {
         assertEquals(35.0F, EntityAnimationEnvironment.customBowAimYaw(
                 35.0F, 28.0F, true));

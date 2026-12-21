@@ -32,6 +32,7 @@ import net.okitsu.ysmepicfightcompat.network.RemoteSelectionState;
 import net.okitsu.ysmepicfightcompat.network.RemoteSubEntityModelPreferences;
 import net.okitsu.ysmepicfightcompat.network.geometry.ClientModelTransfers;
 import net.okitsu.ysmepicfightcompat.render.PlayerSelectionResolver;
+import net.okitsu.ysmepicfightcompat.render.ScreenRenderScope;
 
 /** Clears session state and schedules conversion refreshes after official YSM reloads. */
 @EventBusSubscriber(modid = CompatMod.MOD_ID,
@@ -47,6 +48,7 @@ public final class ClientMaintenanceEvents {
 
     @SubscribeEvent
     public static void disconnect(ClientPlayerNetworkEvent.LoggingOut event) {
+        ScreenRenderScope.clear();
         PlayerSelectionResolver.clear();
         RemoteSelectionState.beginConnection();
         ClientModelTransfers.clear();
@@ -121,6 +123,7 @@ public final class ClientMaintenanceEvents {
 
     @SubscribeEvent
     public static void renderFrame(RenderFrameEvent.Pre event) {
+        ScreenRenderScope.clear();
         OfficialRoamingVariables.refreshNativeWriteOwnership();
         CombatMeshCache.uploadReadyTextures();
     }

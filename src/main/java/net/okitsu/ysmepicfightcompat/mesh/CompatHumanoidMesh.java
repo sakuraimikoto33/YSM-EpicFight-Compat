@@ -18,6 +18,7 @@ import net.okitsu.ysmepicfightcompat.integration.tlm.TouhouMaidRenderBridge;
 import net.okitsu.ysmepicfightcompat.render.ModelLayerOrder;
 import net.okitsu.ysmepicfightcompat.render.RenderFrameContext;
 import net.okitsu.ysmepicfightcompat.render.ModelRenderTypes;
+import net.okitsu.ysmepicfightcompat.render.ScreenRenderScope;
 import org.joml.Vector3f;
 import yesman.epicfight.api.client.model.Mesh;
 import yesman.epicfight.api.client.model.MeshPart;
@@ -432,12 +433,14 @@ public final class CompatHumanoidMesh extends HumanoidMesh {
             // Epic Fight 21.17 shares a fixed pose+part palette across Vanilla and
             // Iris. Nonpersistent uploads have only eight visibility words, and
             // Iris binds only those eight words even with persistent mapping.
+            boolean guiPreview = (frame != null && frame.renderingInInventory())
+                    || ScreenRenderScope.active();
             boolean persistentMapping = ClientConfig.activatePersistentBuffer
                     && ComputeShaderProvider.supportPersistentMapping();
             boolean irisCompute = ComputeShaderProvider.irisLoaded();
             boolean computeCapacity = poses != null && withinComputeCapacity(
                     poses.length, basePartCount, glowPartCount, persistentMapping, irisCompute);
-            if (ClientConfig.activateComputeShader && !computeCapacity
+            if (!guiPreview && ClientConfig.activateComputeShader && !computeCapacity
                     && COMPUTE_CAPACITY_LOGGED.compareAndSet(false, true)) {
                 CompatMod.LOG.warn(
                         "YSM-EF Compat: compute capacity exceeded for {} "
@@ -455,12 +458,13 @@ public final class CompatHumanoidMesh extends HumanoidMesh {
             try {
                 if (hasBaseGeometry) {
                     drawSkinned(this, matrices, buffers, actualType, drawingFunction, light,
-                            red, green, blue, alpha, overlay, armature, poses, computeCapacity);
+                            red, green, blue, alpha, overlay, armature, poses,
+                            computeCapacity, guiPreview);
                 }
                 if (glowMesh != null) {
                     drawSkinned(glowMesh, matrices, buffers, actualType, drawingFunction,
                             LightTexture.FULL_BRIGHT, red, green, blue, alpha, overlay,
-                            armature, poses, computeCapacity);
+                            armature, poses, computeCapacity, guiPreview);
                 }
             } finally {
                 if (restoreScale) {
@@ -569,18 +573,21 @@ public final class CompatHumanoidMesh extends HumanoidMesh {
             SkinnedMesh mesh, PoseStack matrices, MultiBufferSource buffers,
             RenderType type, Mesh.DrawingFunction drawingFunction, int light,
             float red, float green, float blue, float alpha, int overlay,
-            @Nullable Armature armature, OpenMatrix4f[] poses, boolean computeCapacity) {
+            @Nullable Armature armature, OpenMatrix4f[] poses,
+            boolean computeCapacity, boolean guiPreview) {
         // The graphics screen changes this live flag before saving its config value.
         boolean computeEnabled = ClientConfig.activateComputeShader;
         // Use the same capacity decision for base and glow: mixing buffered CPU
         // and immediate GPU emission here would change their relative draw order.
-        ComputeShaderSetup compute = computeCapacity ? computeSetup(mesh) : null;
-        if (usesComputeSkinning(computeEnabled, compute != null, computeCapacity)) {
+        // GUI previews bypass compute shaders because immediate GPU emission draws
+        // outside MultiBufferSource under GUI projection/scissor state.
+        ComputeShaderSetup compute = !guiPreview && computeCapacity ? computeSetup(mesh) : null;
+        if (usesComputeSkinning(computeEnabled, compute != null, computeCapacity, guiPreview)) {
             compute.drawWithShader(mesh, matrices, buffers, type, light,
                     red, green, blue, alpha, overlay, armature, poses);
             return;
         }
-        if (computeEnabled && computeCapacity
+        if (!guiPreview && computeEnabled && computeCapacity
                 && CPU_FALLBACK_LOGGED.compareAndSet(false, true)) {
             CompatMod.LOG.warn(
                     "YSM-EF Compat: compute skinning is unavailable; using Epic Fight's CPU path");
@@ -597,7 +604,12 @@ public final class CompatHumanoidMesh extends HumanoidMesh {
 
     static boolean usesComputeSkinning(boolean enabled, boolean available,
                                        boolean withinCapacity) {
-        return enabled && available && withinCapacity;
+        return usesComputeSkinning(enabled, available, withinCapacity, false);
+    }
+
+    static boolean usesComputeSkinning(boolean enabled, boolean available,
+                                       boolean withinCapacity, boolean guiPreview) {
+        return enabled && available && withinCapacity && !guiPreview;
     }
 
     static boolean withinComputePoseCapacity(int poseCount, int baseParts, int glowParts) {

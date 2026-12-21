@@ -373,13 +373,18 @@ final class EntityAnimationEnvironment implements MolangScriptRuntime.Host {
         }
         double horizontalSpeed = Math.sqrt(entity.getDeltaMovement().x * entity.getDeltaMovement().x
                 + entity.getDeltaMovement().z * entity.getDeltaMovement().z) * 20.0D;
-        float bodyYaw = Mth.rotLerp(partialTick, entity.yBodyRotO, entity.yBodyRot);
+        float bodyYaw = sampledRotation(entity.yBodyRotO, entity.yBodyRot,
+                partialTick, renderingInInventory, true);
         float modelBodyYaw = fullBodyModelYaw == null ? bodyYaw : fullBodyModelYaw;
         float relativeHeadYaw = customBowRelativeHeadYaw == null
-                ? officialInterpolatedHeadYaw(entity.yHeadRotO, entity.yHeadRot,
-                partialTick, modelBodyYaw)
+                ? (renderingInInventory
+                ? officialHeadYaw(entity.yHeadRot, modelBodyYaw)
+                : officialInterpolatedHeadYaw(entity.yHeadRotO, entity.yHeadRot,
+                partialTick, modelBodyYaw))
                 : customBowRelativeHeadYaw;
-        float headPitch = officialHeadPitch(entity.getViewXRot(partialTick));
+        float viewXRot = renderingInInventory ? entity.getXRot() : entity.getViewXRot(partialTick);
+        float viewYRot = renderingInInventory ? entity.getYRot() : entity.getViewYRot(partialTick);
+        float headPitch = officialHeadPitch(viewXRot);
         return switch (name) {
             case "math.pi" -> Math.PI;
             case "math.e" -> Math.E;
@@ -392,13 +397,13 @@ final class EntityAnimationEnvironment implements MolangScriptRuntime.Host {
             case "query.head_x_rotation", "ysm.head_yaw" -> relativeHeadYaw;
             case "query.head_y_rotation" -> headPitch;
             case "ysm.head_pitch" -> headPitch;
-            case "query.eye_target_x_rotation" -> entity.getViewXRot(partialTick);
-            case "query.eye_target_y_rotation" ->
-                    Mth.wrapDegrees(entity.getViewYRot(partialTick));
-            case "query.body_x_rotation" ->
-                    Mth.lerp(partialTick, entity.xRotO, entity.getXRot());
+            case "query.eye_target_x_rotation" -> viewXRot;
+            case "query.eye_target_y_rotation" -> Mth.wrapDegrees(viewYRot);
+            case "query.body_x_rotation" -> sampledRotation(
+                    entity.xRotO, entity.getXRot(), partialTick, renderingInInventory, false);
             case "query.body_y_rotation" -> Mth.wrapDegrees(modelBodyYaw);
-            case "query.yaw_speed" -> yawSpeed(entity.getYRot(), entity.yRotO);
+            case "query.yaw_speed" -> sampledYawSpeed(
+                    entity.getYRot(), entity.yRotO, renderingInInventory);
             case "query.ground_speed" -> horizontalSpeed;
             case "ysm.ground_speed2" -> officialGroundSpeed2();
             case "query.vertical_speed" -> entity.getDeltaMovement().y * 20.0D;
@@ -1337,6 +1342,20 @@ final class EntityAnimationEnvironment implements MolangScriptRuntime.Host {
 
     static float yawSpeed(float currentYaw, float previousYaw) {
         return Mth.wrapDegrees(currentYaw - previousYaw) * 20.0F;
+    }
+
+    static float sampledYawSpeed(float currentYaw, float previousYaw,
+                                 boolean renderingInInventory) {
+        return renderingInInventory ? 0.0F : yawSpeed(currentYaw, previousYaw);
+    }
+
+    static float sampledRotation(float previous, float current, float partialTick,
+                                 boolean renderingInInventory, boolean wrapped) {
+        if (renderingInInventory) {
+            return current;
+        }
+        return wrapped ? Mth.rotLerp(partialTick, previous, current)
+                : Mth.lerp(partialTick, previous, current);
     }
 
     private static double arg(double[] values, int index) {
