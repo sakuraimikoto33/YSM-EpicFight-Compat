@@ -24,6 +24,7 @@ import org.joml.Vector3f;
 import yesman.epicfight.api.utils.math.OpenMatrix4f;
 
 import javax.annotation.Nullable;
+import java.lang.ref.ReferenceQueue;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -40,7 +41,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
-import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -569,7 +569,9 @@ public final class ParallelAnimationProgram {
     private final boolean hasVehicleController;
     private final float horizontalScale;
     private final float verticalScale;
-    private final Map<LivingEntity, RenderContextState<RuntimeState>> states = new WeakHashMap<>();
+    private final Map<WeakIdentityKey<LivingEntity>, RenderContextState<RuntimeState>> states =
+            new HashMap<>();
+    private final ReferenceQueue<LivingEntity> collectedStateEntities = new ReferenceQueue<>();
 
     private final int auxiliaryCount;
     private final int headAuxiliaryIndex;
@@ -907,7 +909,9 @@ public final class ParallelAnimationProgram {
 
     /** Releases per-entity controller state and bound outputs when an entity unloads. */
     public void releaseEntity(LivingEntity entity) {
-        RenderContextState<RuntimeState> removed = entity == null ? null : states.remove(entity);
+        pruneStates();
+        RenderContextState<RuntimeState> removed = entity == null ? null
+                : states.remove(new WeakIdentityKey<>(entity, null));
         if (removed != null) {
             removed.release(state -> {
                 if (!state.preview) ClientScriptEvents.unbind(entity, state.scripts);
@@ -918,17 +922,33 @@ public final class ParallelAnimationProgram {
 
     /** Releases every entity state before the owning converted mesh is discarded. */
     public void releaseAllEntities() {
-        states.forEach((entity, contexts) -> contexts.release(state -> {
-            if (!state.preview) ClientScriptEvents.unbind(entity, state.scripts);
-            state.reset(0.0D);
-        }));
+        pruneStates();
+        states.forEach((key, contexts) -> {
+            LivingEntity entity = key.get();
+            contexts.release(state -> {
+                if (!state.preview && entity != null) ClientScriptEvents.unbind(entity, state.scripts);
+                state.reset(0.0D);
+            });
+        });
         states.clear();
+        pruneStates();
     }
 
     @Nullable
     private RuntimeState stateFor(LivingEntity entity, boolean preview) {
-        RenderContextState<RuntimeState> contexts = states.get(entity);
+        if (entity == null) {
+            return null;
+        }
+        pruneStates();
+        RenderContextState<RuntimeState> contexts = states.get(new WeakIdentityKey<>(entity, null));
         return contexts == null ? null : contexts.get(preview);
+    }
+
+    private void pruneStates() {
+        for (var collected = collectedStateEntities.poll(); collected != null;
+             collected = collectedStateEntities.poll()) {
+            states.remove(collected);
+        }
     }
 
     /** Bone-subtree roots that replace the current logical hand item. */
@@ -1218,7 +1238,9 @@ public final class ParallelAnimationProgram {
         // fallback, including callers that did not supply an Epic Fight action bit.
         epicFightActionActive |= EpicParCoolAnimationAccess.ownsMovementPose(entity);
         boolean preview = renderingInInventory && !firstPerson;
-        RuntimeState state = states.computeIfAbsent(entity,
+        pruneStates();
+        RuntimeState state = states.computeIfAbsent(
+                new WeakIdentityKey<>(entity, collectedStateEntities),
                 ignored -> new RenderContextState<>()).getOrCreate(preview,
                 () -> new RuntimeState(entity, modelId,
                         scriptSources, scriptClipInfo,

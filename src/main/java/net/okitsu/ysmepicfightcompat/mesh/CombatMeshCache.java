@@ -13,6 +13,7 @@ import net.okitsu.ysmepicfightcompat.CompatMod;
 import net.okitsu.ysmepicfightcompat.animation.ClientAttackSoundRouter;
 import net.okitsu.ysmepicfightcompat.animation.DefaultPoseProgram;
 import net.okitsu.ysmepicfightcompat.animation.ParallelAnimationProgram;
+import net.okitsu.ysmepicfightcompat.animation.WeakIdentityKey;
 import net.okitsu.ysmepicfightcompat.assets.LocalModelRepository;
 import net.okitsu.ysmepicfightcompat.assets.ModelBundle;
 import net.okitsu.ysmepicfightcompat.assets.OfficialTextureResolver;
@@ -36,17 +37,18 @@ import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 
 import java.io.ByteArrayInputStream;
+import java.lang.ref.ReferenceQueue;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.IntBuffer;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -69,7 +71,8 @@ public final class CombatMeshCache {
     private static final FrameUploadQueue<String, TextureUpload> TEXTURE_UPLOADS =
             new FrameUploadQueue<>(8, 128L * 1024 * 1024, upload -> upload.image().close());
     private static final Map<String, Integer> RELEASE_AFTER_TICKS = new ConcurrentHashMap<>();
-    private static final Map<LivingEntity, String> ENTITY_MODELS = new WeakHashMap<>();
+    private static final Map<WeakIdentityKey<LivingEntity>, String> ENTITY_MODELS = new HashMap<>();
+    private static final ReferenceQueue<LivingEntity> COLLECTED_ENTITY_MODELS = new ReferenceQueue<>();
 
     private static final ExecutorService WORKERS = ConversionPriorityScheduler.newWorkerPool(
             Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors())));
@@ -259,7 +262,8 @@ public final class CombatMeshCache {
         TouhouMaidAnimationStateAccess.release(entity);
         ClientAttackSoundRouter.release(entity);
         synchronized (ENTITY_MODELS) {
-            ENTITY_MODELS.remove(entity);
+            pruneEntityModels();
+            ENTITY_MODELS.remove(new WeakIdentityKey<>(entity, null));
         }
         MESHES.values().forEach(handle ->
                 handle.mesh().releaseAnimationState(entity));
@@ -273,9 +277,10 @@ public final class CombatMeshCache {
         }
         String previous;
         synchronized (ENTITY_MODELS) {
+            pruneEntityModels();
             previous = selectedModelId == null
-                    ? ENTITY_MODELS.remove(entity)
-                    : ENTITY_MODELS.put(entity, selectedModelId);
+                    ? ENTITY_MODELS.remove(new WeakIdentityKey<>(entity, null))
+                    : ENTITY_MODELS.put(new WeakIdentityKey<>(entity, COLLECTED_ENTITY_MODELS), selectedModelId);
         }
         if (previous != null && !previous.equals(selectedModelId)) {
             TouhouMaidAnimationStateAccess.release(entity);
@@ -485,6 +490,7 @@ public final class CombatMeshCache {
         }
         synchronized (ENTITY_MODELS) {
             ENTITY_MODELS.clear();
+            pruneEntityModels();
         }
         OfficialTextureResolver.clear();
         net.okitsu.ysmepicfightcompat.render.ModelRenderTypes.clear();
@@ -696,6 +702,7 @@ public final class CombatMeshCache {
                 if (!matchedSelection) {
                     boolean trackedEntityUsesModel;
                     synchronized (ENTITY_MODELS) {
+                        pruneEntityModels();
                         trackedEntityUsesModel = ENTITY_MODELS.containsValue(conversion.modelId());
                     }
                     if (trackedEntityUsesModel) {
@@ -737,9 +744,11 @@ public final class CombatMeshCache {
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft.level != null) {
             synchronized (ENTITY_MODELS) {
-                ENTITY_MODELS.forEach((entity, modelId) -> {
+                pruneEntityModels();
+                ENTITY_MODELS.forEach((key, modelId) -> {
+                    LivingEntity entity = key.get();
                     // An old world/player or a released entity must not pin its old selection.
-                    if (entity.level() == minecraft.level && !entity.isRemoved()
+                    if (entity != null && entity.level() == minecraft.level && !entity.isRemoved()
                             && (entity == minecraft.player
                             || minecraft.level.getEntity(entity.getId()) == entity)) {
                         protectedModels.add(modelId);
@@ -748,6 +757,13 @@ public final class CombatMeshCache {
             }
         }
         return protectedModels;
+    }
+
+    private static void pruneEntityModels() {
+        for (var collected = COLLECTED_ENTITY_MODELS.poll(); collected != null;
+             collected = COLLECTED_ENTITY_MODELS.poll()) {
+            ENTITY_MODELS.remove(collected);
+        }
     }
 
     private static synchronized void evict(String modelId) {
