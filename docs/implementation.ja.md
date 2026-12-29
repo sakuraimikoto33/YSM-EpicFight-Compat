@@ -28,7 +28,7 @@
 | ブランチ | ローダー基準版 | Java | Epic Fight 基準版 | Configured（任意） | 通信トランスポート（`PROTOCOL = "1"`） |
 | --- | --- | --- | --- | --- | --- |
 | `mc/1.20.1` | Forge `47.4.10+` | 17 | `20.14.17+` | `2.2.3+` | `SimpleChannel`（`ysm_epicfight_compat:bridge`、ID `0..23`） |
-| `mc/1.21.1` | NeoForge `21.1.235+` | 21 | `21.17.3.1+`（`< 21.18`） | `2.6.3+` | 必須 `PayloadRegistrar`（`24` 種の `CustomPacketPayload`） |
+| `mc/1.21.1` | NeoForge `21.1.235+` | 21 | `21.17.3.1+`（`< 21.19`） | `2.6.3+` | 必須 `PayloadRegistrar`（`24` 種の `CustomPacketPayload`） |
 
 - **YSM-Mapping-API の動的解決**: 両ターゲットとも外部必須 Mod として `YSM-Mapping-API` `0.1.8+`（`side="BOTH"`）を要求し、`compileOnly` で参照して配布 JAR には埋め込みません。`gradle/ysm-mapping-api.settings.gradle` が `ysm_mapping_api_version == ysm_mapping_api_version_range` を検証したうえで、`git ls-remote --refs --tags` から該当 Minecraft 版の最新安定タグ（`<semver>-mc<target>`）を選択して Gradle `sourceControl`（`net.okitsu.ysmmapping:api`）へ登録します。オフライン環境・`--configuration-cache`・ローカル同時開発では `-PysmMappingApiPath=<dir>` により `includeBuild` へ切り替えられます。
 - **パッケージングと配布物検査**: `com.github.luben:zstd-jni:1.5.6-3` を Jar-in-Jar で `ysm-epicfight-compat-mc<mc-version>-<mod-version>-all.jar` に同梱します（`mc/1.20.1` はスリム `.jar` と `-all.jar` の両方を出力し、`mc/1.21.1` は `archiveClassifier = 'all'` の単一 JAR を出力）。`check` に接続された `verifyDistributions` タスクが、任意連携クラスのバイトコード境界隔離、YSM／Mapping API クラス非同梱、`1.20.1` のバニラ SRG refmap（`generateMixinSrg`）と `1.21.1` の空 refmap、`requests-v1.json` のエイリアス契約を検査します。

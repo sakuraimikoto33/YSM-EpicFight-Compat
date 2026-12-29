@@ -39,7 +39,7 @@ The `main` branch maintains project-wide documentation, maintenance policies, li
 
 ## Installation and multiplayer
 
-- **Required mods (both client and server)**: Official **Yes Steve Model** (`2.6.0+`), **Epic Fight** (`20.14.17+` on 1.20.1 Forge; `21.17.3.1+` below `21.18` on 1.21.1 NeoForge), and **[YSM Mapping API](https://github.com/sakuraimikoto33/YSM-Mapping-API)** (`0.1.8+` for the matching Minecraft version).
+- **Required mods (both client and server)**: Official **Yes Steve Model** (`2.6.0+`), **Epic Fight** (`20.14.17+` on 1.20.1 Forge; `21.17.3.1+` below `21.19` on 1.21.1 NeoForge), and **[YSM Mapping API](https://github.com/sakuraimikoto33/YSM-Mapping-API)** (`0.1.8+` for the matching Minecraft version).
 - **Dedicated server model delivery**: When a client does not have another player's (or supported maid's) selected model locally, the dedicated server streams a compressed, validated model bundle from its `config/yes_steve_model/` catalogs (`builtin`, `built`, `custom`, `auth`). Original `.ysm` archives and model-local audio bytes are never transmitted by this mod.
 - **First-launch compatibility notice**: Official YSM registers a startup mod-loading warning when Epic Fight is present. On your **first launch**, this mod intentionally leaves that warning visible once so upstream's notice is acknowledged, sets `epicFightCompatibilityWarningShown = true`, and suppresses only that specific warning on subsequent launches.
 

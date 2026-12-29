@@ -39,7 +39,7 @@
 
 ## 導入方法・マルチプレイ要件
 
-- **必須 Mod（クライアント・サーバー共通）**: 公式 **Yes Steve Model**（`2.6.0` 以降）、**Epic Fight**（1.20.1 Forge は `20.14.17` 以降、1.21.1 NeoForge は `21.17.3.1` 以上 `21.18` 未満）、および対象 Minecraft バージョンに対応する **[YSM Mapping API](https://github.com/sakuraimikoto33/YSM-Mapping-API)**（`0.1.8` 以降）が必要です。
+- **必須 Mod（クライアント・サーバー共通）**: 公式 **Yes Steve Model**（`2.6.0` 以降）、**Epic Fight**（1.20.1 Forge は `20.14.17` 以降、1.21.1 NeoForge は `21.17.3.1` 以上 `21.19` 未満）、および対象 Minecraft バージョンに対応する **[YSM Mapping API](https://github.com/sakuraimikoto33/YSM-Mapping-API)**（`0.1.8` 以降）が必要です。
 - **専用サーバーからのモデル配信**: 他プレイヤー（または対応メイド）が選択したモデルをローカルに持たないクライアントには、専用サーバーの `config/yes_steve_model/`（`builtin` / `built` / `custom` / `auth`）から検証済みの圧縮モデルデータが自動転送されます（元の `.ysm` ファイル自体やモデル内音声バイト列は転送されません）。
 - **初回起動時の互換性警告について**: 公式 YSM は Epic Fight 導入時にローダーの起動時警告画面を表示します。本 Mod は公式の案内を一度確認できるよう**初回起動時のみ警告をそのまま表示**し、`epicFightCompatibilityWarningShown = true` を記録して**2回目以降の起動から該当警告のみを自動抑制**します。
 
