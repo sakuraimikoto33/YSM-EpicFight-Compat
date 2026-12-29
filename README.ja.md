@@ -23,7 +23,7 @@
 - **Minecraft** `1.21.1`
 - **NeoForge** `21.1.235` 以降
 - **[Yes Steve Model](https://modrinth.com/mod/yes-steve-model)** `2.6.0` 以降（NeoForge 1.21.1 版）
-- **[Epic Fight](https://modrinth.com/mod/epic-fight)** `21.17.3.1` 以上、`21.18` 未満（NeoForge 1.21.1 版）
+- **[Epic Fight](https://modrinth.com/mod/epic-fight)** `21.17.3.1` 以上、`21.19` 未満（NeoForge 1.21.1 版）
 - **[YSM Mapping API](https://github.com/sakuraimikoto33/YSM-Mapping-API)** `0.1.8` 以降（Minecraft 1.21.1 版）
 
 ## 主な機能

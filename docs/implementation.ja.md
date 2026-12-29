@@ -25,7 +25,7 @@
 
 ## 1. 対象環境の基準とビルド契約
 
-このブランチは **Minecraft 1.21.1**・**NeoForge `21.1.235+`**（**Java 21**）を対象とし、ModDevGradle `2.0.141` を用いて **Epic Fight `21.17.3.1+`（`< 21.18`）** および **`YSM-Mapping-API` `0.1.8+`** に対してビルドします（厳密なバージョン範囲は `gradle.properties` で定義）。
+このブランチは **Minecraft 1.21.1**・**NeoForge `21.1.235+`**（**Java 21**）を対象とし、ModDevGradle `2.0.141` を用いて **Epic Fight `21.17.3.1+`（`< 21.19`）** および **`YSM-Mapping-API` `0.1.8+`** に対してビルドします（厳密なバージョン範囲は `gradle.properties` で定義）。
 
 - **YSM-Mapping-API の動的解決**: `YSM-Mapping-API`（`side="BOTH"`）は外部必須 Mod として `compileOnly` で参照し、配布 JAR には埋め込みません。`gradle/ysm-mapping-api.settings.gradle` が `ysm_mapping_api_version == ysm_mapping_api_version_range` を検証したうえで、`git ls-remote --refs --tags` から `1.21.1` 向けの最新安定タグ（`<semver>-mc1.21.1`）を選択して Gradle `sourceControl`（`net.okitsu.ysmmapping:api`）へ登録します。オフライン環境・`--configuration-cache`・ローカル同時開発では `-PysmMappingApiPath=<dir>` により `includeBuild` へ切り替えられます。
 - **パッケージング・空 refmap・配布物検査**: `com.github.luben:zstd-jni:1.5.6-3` を ModDevGradle の `jarJar` で `ysm-epicfight-compat-mc1.21.1-<mod-version>-all.jar`（`archiveClassifier = 'all'`）へ直接同梱します。NeoForge は本番環境でも公式 Mojang 名を使用するため、バニラ描画アクセサー用の `src/main/resources/ysm_epicfight_compat.refmap.json` は空のまま保持し、公式 YSM エイリアスのみ実行時に `YsmReferenceMapper` が解決します。`check` に接続された `verifyDistributions` タスクが、任意連携クラスのバイトコード境界隔離、空 refmap、YSM／Mapping API クラス非同梱、`requests-v1.json` のエイリアス契約を検査します。
