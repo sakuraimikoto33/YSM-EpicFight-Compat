@@ -109,7 +109,12 @@ class ModelLayerHookContractTest {
                 }
             });
             assertEquals(1, matchingMethods[0]);
-            assertEquals(1, matchingInvocations[0], hook.target);
+            if (hook.ordinal >= 0) {
+                assertTrue(matchingInvocations[0] > hook.ordinal,
+                        hook.target + " does not contain selected invocation ordinal " + hook.ordinal);
+            } else {
+                assertEquals(1, matchingInvocations[0], hook.target);
+            }
         }
 
         List<String> sequence = new ArrayList<>();
@@ -134,8 +139,15 @@ class ModelLayerHookContractTest {
                 };
             }
         });
-        assertEquals(List.of(GET_OVERLAY_COORD, MESH_DRAW,
-                LIST_DECORATION_OVERLAYS, RENDER_LAYER), sequence);
+        int primaryOverlayCoord = sequence.indexOf(GET_OVERLAY_COORD);
+        int firstBodyDraw = sequence.indexOf(MESH_DRAW);
+        int decorationOverlays = sequence.indexOf(LIST_DECORATION_OVERLAYS);
+        int renderLayers = sequence.indexOf(RENDER_LAYER);
+        assertTrue(primaryOverlayCoord >= 0, "The primary body pass must compute its overlay coordinate");
+        assertTrue(firstBodyDraw > primaryOverlayCoord, "The primary body mesh must draw after its overlay coordinate is computed");
+        assertTrue(decorationOverlays > sequence.lastIndexOf(MESH_DRAW),
+                "All direct body/model-overlay mesh draws must finish before decoration overlays");
+        assertTrue(renderLayers > decorationOverlays, "Living entity layers must render after decoration overlays");
     }
 
     @Test
@@ -333,6 +345,7 @@ class ModelLayerHookContractTest {
                 switch (attribute) {
                     case "value" -> hook.at = (String) value;
                     case "target" -> hook.target = (String) value;
+                    case "ordinal" -> hook.ordinal = (Integer) value;
                     case "remap" -> hook.targetRemap = (Boolean) value;
                     default -> { }
                 }
@@ -355,6 +368,7 @@ class ModelLayerHookContractTest {
         private final List<String> methods = new ArrayList<>();
         private String at;
         private String target;
+        private int ordinal = -1;
         private boolean remap = true;
         private boolean targetRemap = true;
         private boolean cancellable;

@@ -70,10 +70,13 @@ public abstract class PatchedLivingEntityRendererMixin {
     /**
      * Arms the primary body pass without redirecting SkinnedMesh#draw, which
      * third-party equipment renderers such as Armourer's Workshop also redirect.
-     * Only the primary body call invokes getOverlayCoord; decoration draws use NO_OVERLAY.
+     * Only the primary body call arms the token; decoration draws use NO_OVERLAY.
+     * Epic Fight 21.18.0 also invokes getOverlayCoord for modded emissive/enchanted
+     * overlay draws, so ordinal 0 keeps those follow-up passes from arming the token.
+     * Ordinal 0 remains valid on 21.17.x, where only the base-body call exists.
      */
     @Inject(method = RENDER, at = @At(value = "INVOKE", target = GET_OVERLAY_COORD,
-            remap = false), require = 1, expect = 1, allow = 1, remap = false)
+            ordinal = 0, remap = false), require = 1, expect = 1, allow = 1, remap = false)
     private void ysmCompat$armPrimaryBodyDraw(
             LivingEntity entity, LivingEntityPatch<?> patch,
             LivingEntityRenderer<LivingEntity, EntityModel<LivingEntity>> renderer,
